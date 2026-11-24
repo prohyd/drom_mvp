@@ -1,0 +1,317 @@
+import asyncio
+import json
+import time
+from datetime import timedelta
+from urllib.parse import urlencode
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.core.checks import CheckService
+from app.core.session_store import SessionStore
+from app.main import create_app
+from app.models import BrowserAction, MatchConfidence, SellerQuery, SourceName, SourceStatus
+from app.sources.fedresurs import (
+    MANUAL_URL,
+    FedresursBrowserAdapter,
+    FedresursParseError,
+    parse_fedresurs_payload,
+)
+
+
+class FakeField:
+    def __init__(self) -> None:
+        self.value = ""
+
+    async def wait_for(self, **kwargs) -> None:
+        return None
+
+    async def input_value(self) -> str:
+        return self.value
+
+    async def fill(self, value: str) -> None:
+        self.value = value
+
+
+class FakeNavigationResponse:
+    def __init__(self, status: int = 200) -> None:
+        self.status = status
+
+
+class FakeNetworkResponse:
+    def __init__(self, url: str, payload: dict, status: int = 200) -> None:
+        self.url = url
+        self.status = status
+        self._body = json.dumps(payload, ensure_ascii=False).encode()
+
+    async def body(self) -> bytes:
+        return self._body
+
+
+class FakePage:
+    def __init__(self, status: int) -> None:
+        self.status = status
+        self.field = FakeField()
+        self.handlers = []
+        self.closed = False
+
+    async def goto(self, *args, **kwargs) -> FakeNavigationResponse:
+        return FakeNavigationResponse(self.status)
+
+    def locator(self, selector: str) -> FakeField:
+        assert selector == 'input[formcontrolname="searchString"]'
+        return self.field
+
+    def on(self, event: str, handler) -> None:
+        assert event == "response"
+        self.handlers.append(handler)
+
+    def emit(self, response: FakeNetworkResponse) -> None:
+        for handler in self.handlers:
+            handler(response)
+
+    def is_closed(self) -> bool:
+        return self.closed
+
+
+class FakeContext:
+    def __init__(self, status: int) -> None:
+        self.page = FakePage(status)
+        self.closed = False
+
+    async def new_page(self) -> FakePage:
+        return self.page
+
+    async def close(self) -> None:
+        self.closed = True
+        self.page.closed = True
+
+
+class FakeBrowser:
+    def __init__(self, status: int = 200) -> None:
+        self.status = status
+        self.contexts: list[FakeContext] = []
+        self.connected = True
+
+    async def new_context(self, **kwargs) -> FakeContext:
+        context = FakeContext(self.status)
+        self.contexts.append(context)
+        return context
+
+    def is_connected(self) -> bool:
+        return self.connected
+
+    async def close(self) -> None:
+        self.connected = False
+
+
+def make_adapter(monkeypatch, status: int = 200) -> tuple[FedresursBrowserAdapter, FakeBrowser]:
+    adapter = FedresursBrowserAdapter()
+    browser = FakeBrowser(status)
+
+    async def ensure_browser() -> FakeBrowser:
+        return browser
+
+    monkeypatch.setattr(adapter, "_ensure_browser", ensure_browser)
+    return adapter, browser
+
+
+def search_response(query: SellerQuery, payload: dict, status: int = 200) -> FakeNetworkResponse:
+    term = query.inn or " ".join(filter(None, [query.last_name, query.first_name, query.patronymic]))
+    url = f"https://bankrot.fedresurs.ru/backend/prsnbankrupts?{urlencode({'searchString': term, 'offset': 0, 'limit': 15})}"
+    return FakeNetworkResponse(url, payload, status)
+
+
+def test_empty_payload_is_not_found(query_payload: dict) -> None:
+    query = SellerQuery.model_validate(query_payload)
+    total, findings = parse_fedresurs_payload({"total": 0, "pageData": []}, query)
+    assert total == 0
+    assert findings == []
+
+
+def test_fio_and_birth_date_match(query_payload: dict) -> None:
+    query = SellerQuery.model_validate(query_payload)
+    payload = {
+        "total": 1,
+        "pageData": [{
+            "guid": "synthetic-guid",
+            "fio": "Иванов Иван Иванович",
+            "birthDate": "1990-01-01",
+            "dateLastModif": "2026-11-20T10:30:00Z",
+            "lastLegalCase": {"number": "А40-ДЕМО/26", "status": "Синтетический статус"},
+        }],
+    }
+    total, findings = parse_fedresurs_payload(payload, query)
+    assert total == 1
+    assert findings[0].match_confidence is MatchConfidence.MEDIUM
+    assert findings[0].case_number == "А40-ДЕМО/26"
+    assert findings[0].date.isoformat() == "2026-11-20"
+    assert findings[0].url == MANUAL_URL
+
+
+def test_exact_inn_in_nested_data_is_high_confidence(query_payload: dict) -> None:
+    query_payload["inn"] = "123456789012"
+    query = SellerQuery.model_validate(query_payload)
+    payload = {"total": 1, "pageData": [{"data": {"fio": "Иванов Иван Иванович", "inn": "123456789012"}}]}
+    _, findings = parse_fedresurs_payload(payload, query)
+    assert findings[0].match_confidence is MatchConfidence.HIGH
+
+
+@pytest.mark.parametrize("payload", [
+    None,
+    {"total": "0", "pageData": []},
+    {"total": 1, "pageData": []},
+    {"total": 1, "pageData": [{"fio": "Петров Пётр Петрович"}]},
+])
+def test_unknown_or_unmatched_payload_is_rejected(query_payload: dict, payload) -> None:
+    with pytest.raises(FedresursParseError):
+        parse_fedresurs_payload(payload, SellerQuery.model_validate(query_payload))
+
+
+def test_browser_adapter_collects_matching_network_response(query_payload: dict, monkeypatch) -> None:
+    async def scenario() -> None:
+        adapter, browser = make_adapter(monkeypatch)
+        query = SellerQuery.model_validate(query_payload)
+        try:
+            state = await adapter.start(query)
+            assert state.status is SourceStatus.MANUAL_REQUIRED
+            assert state.action_token
+            context = browser.contexts[0]
+            assert context.page.field.value == "Иванов Иван Иванович"
+            session = adapter._sessions[state.action_token]
+            context.page.emit(search_response(query, {"total": 0, "pageData": []}))
+            result = await adapter.collect_manual(state.action_token)
+            assert result.status is SourceStatus.NOT_FOUND
+            assert result.demo is False
+            assert context.closed
+            assert adapter._sessions == {}
+        finally:
+            await adapter.close()
+
+    asyncio.run(scenario())
+
+
+def test_collect_waits_until_user_searches_and_discard_closes_window(query_payload: dict, monkeypatch) -> None:
+    async def scenario() -> None:
+        adapter, browser = make_adapter(monkeypatch)
+        query = SellerQuery.model_validate(query_payload)
+        try:
+            state = await adapter.start(query)
+            result = await adapter.collect_manual(state.action_token)
+            assert result.status is SourceStatus.MANUAL_REQUIRED
+            assert result.action_token == state.action_token
+            assert not browser.contexts[0].closed
+            await adapter.discard_manual(state.action_token)
+            assert browser.contexts[0].closed
+            assert adapter._sessions == {}
+        finally:
+            await adapter.close()
+
+    asyncio.run(scenario())
+
+
+def test_browser_403_is_unavailable_not_empty(query_payload: dict, monkeypatch) -> None:
+    async def scenario() -> None:
+        adapter, browser = make_adapter(monkeypatch, status=403)
+        try:
+            state = await adapter.start(SellerQuery.model_validate(query_payload))
+            assert state.status is SourceStatus.UNAVAILABLE
+            assert "403" in state.message
+            assert browser.contexts[0].closed
+            assert adapter._sessions == {}
+        finally:
+            await adapter.close()
+
+    asyncio.run(scenario())
+
+
+def test_expired_browser_session_is_closed(query_payload: dict, monkeypatch) -> None:
+    async def scenario() -> None:
+        adapter, browser = make_adapter(monkeypatch)
+        adapter.session_ttl = timedelta(milliseconds=-1)
+        try:
+            state = await adapter.start(SellerQuery.model_validate(query_payload))
+            await adapter.cleanup_expired()
+            assert browser.contexts[0].closed
+            assert adapter._sessions == {}
+            result = await adapter.collect_manual(state.action_token)
+            assert result.status is SourceStatus.ERROR
+        finally:
+            await adapter.close()
+
+    asyncio.run(scenario())
+
+
+def wait_for(client: TestClient, check_id: str, predicate, timeout: float = 2.0) -> dict:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        result = client.get(f"/api/checks/{check_id}").json()
+        if predicate(result):
+            return result
+        time.sleep(0.01)
+    raise AssertionError("Проверка не достигла ожидаемого состояния")
+
+
+def test_manual_fedresurs_api_flow(query_payload: dict, monkeypatch) -> None:
+    monkeypatch.setenv("SELLERCHECK_FEDRESURS_MODE", "browser")
+    holder = {}
+
+    def factory(channel: str) -> FedresursBrowserAdapter:
+        assert channel == "msedge"
+        adapter, _ = make_adapter(monkeypatch)
+        holder["adapter"] = adapter
+        return adapter
+
+    monkeypatch.setattr("app.main.FedresursBrowserAdapter", factory)
+    with TestClient(create_app(demo_delay=0)) as client:
+        assert client.get("/api/mode").json() == {"fedresurs": "live", "sudrf": "demo", "fssp": "demo"}
+        created = client.post("/api/checks", json=query_payload)
+        assert created.status_code == 202
+        assert created.json()["demo"] is False
+        check_id = created.json()["id"]
+        waiting = wait_for(client, check_id, lambda item: item["sources"]["fedresurs"]["status"] == "manual_required")
+        state = waiting["sources"]["fedresurs"]
+        assert state["demo"] is False
+        adapter = holder["adapter"]
+        adapter._sessions[state["action_token"]].payload = {"total": 0, "pageData": []}
+        continued = client.post(
+            f"/api/checks/{check_id}/sources/fedresurs/manual",
+            json={"token": state["action_token"]},
+        )
+        assert continued.status_code == 200
+        result = wait_for(client, check_id, lambda item: item["sources"]["fedresurs"]["status"] == "not_found")
+        assert result["sources"]["fedresurs"]["findings"] == []
+        assert result["risk"]["complete"] is False
+        assert adapter._sessions == {}
+
+
+def test_delete_during_manual_collection_cleans_browser(query_payload: dict, monkeypatch) -> None:
+    async def scenario() -> None:
+        adapter, browser = make_adapter(monkeypatch)
+        query = SellerQuery.model_validate(query_payload)
+        store = SessionStore()
+        service = CheckService(store, {SourceName.FEDRESURS: adapter})
+        try:
+            created = await service.start(query)
+            for _ in range(100):
+                current = await store.get(created.id)
+                if current and current.sources[SourceName.FEDRESURS].status is SourceStatus.MANUAL_REQUIRED:
+                    break
+                await asyncio.sleep(0.01)
+            state = current.sources[SourceName.FEDRESURS]
+
+            async def blocked_collect(token: str):
+                await asyncio.sleep(60)
+                raise AssertionError("unreachable")
+
+            monkeypatch.setattr(adapter, "collect_manual", blocked_collect)
+            pending = await service.collect_manual(created.id, SourceName.FEDRESURS, BrowserAction(token=state.action_token))
+            assert pending is not None
+            assert pending.sources[SourceName.FEDRESURS].action_token == state.action_token
+            assert await service.delete(created.id)
+            assert adapter._sessions == {}
+            assert browser.contexts[0].closed
+        finally:
+            await service.shutdown()
+
+    asyncio.run(scenario())

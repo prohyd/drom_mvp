@@ -1,0 +1,13 @@
+HTTP/1.1 403 Forbidden
+Server: QRATOR
+Date: Mon, 23 Nov 2026 14:38:05 GMT
+Content-Type: text/html
+Content-Length: 146
+Connection: keep-alive
+Keep-Alive: timeout=15
+Vary: Accept-Encoding
+Cache-Control: no-cache, no-store, must-revalidate
+Pragma: no-cache
+Expires: 0
+Set-Cookie: qrator_ssid2=v2.0.1795444685.092.058f271aX2goFWL4|7JSWHeHJftGP9uja|Zdx40uOKvE9OaDbRvg1kLShcnhIRNhia1ZMMa8EVlr6tWgg5nBOWkBnZTCzbPkXf4aretiQJOSOS3HD0br4c9A==-VURvDekC9htJ1JNpYMLubf1eaCA=; Max-Age=1000; Path=/; HttpOnly;  Domain=.fedresurs.ru;
+

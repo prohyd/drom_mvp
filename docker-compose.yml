@@ -1,0 +1,14 @@
+services:
+  sellercheck:
+    build: .
+    init: true
+    ports:
+      - "8000:8000"
+    environment:
+      SELLERCHECK_DEMO_DELAY: "0.35"
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
