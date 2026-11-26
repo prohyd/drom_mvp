@@ -15,7 +15,7 @@ from app.models import (
 
 SOURCE_LABELS = {
     "fedresurs": "Федресурс",
-    "sudrf": "ГАС РФ «Правосудие»",
+    "sudrf": "Судебные дела",
     "fssp": "ФССП",
 }
 _PROPERTY_WORDS = ("имуществ", "автомоб", "взыскан", "залог", "изъят")

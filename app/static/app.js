@@ -2,7 +2,7 @@
 
 const SOURCE_LABELS = {
   fedresurs: "Федресурс / ЕФРСБ",
-  sudrf: "ГАС РФ «Правосудие»",
+  sudrf: "Судебные дела",
   fssp: "ФССП России",
 };
 const STATUS_LABELS = {
@@ -39,36 +39,6 @@ let activeCheckId = null;
 let pollTimer = null;
 let lastPayload = "";
 let requestSerial = 0;
-
-function updateMode(mode) {
-  const live = Object.values(mode).includes("live");
-  document.querySelector("#mode-badge").textContent = live ? "MVP · смешанный" : "MVP · демо";
-  const liveDetails = [];
-  if (mode.fedresurs === "live") {
-    liveDetails.push("Для Федресурса откроется отдельное окно Edge: поиск запускается вручную, затем SellerCheck считывает полученный сайтом ответ.");
-  }
-  if (mode.fssp === "live") {
-    liveDetails.push("При проверке ФССП введённые ФИО, дата рождения и регионы передаются на официальный сайт ФССП.");
-  }
-  if (mode.sudrf === "live") {
-    liveDetails.push("Судебные дела проверяются только по гражданским делам первой инстанции Москвы; это не общероссийская проверка.");
-  }
-  [document.querySelector("#intro-mode-notice"), document.querySelector("#report-mode-notice")].forEach((notice) => {
-    const title = element("strong", "", live ? "Смешанный режим." : "Демонстрационный режим.");
-    const text = live
-      ? ` Реальные запросы выполняются только к источникам с пометкой «Официальный ответ». Остальные блоки демонстрационные. ${liveDetails.join(" ")}`
-      : " Сейчас используются мок-адаптеры без обращения к источникам. Показанные находки не относятся к введённому человеку. Код демо-капчи — 1234.";
-    notice.replaceChildren(title, document.createTextNode(text));
-  });
-}
-
-async function loadMode() {
-  try {
-    updateMode(await api("/api/mode"));
-  } catch {
-    // The report repeats mode information after a successful check.
-  }
-}
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -191,7 +161,6 @@ form.addEventListener("submit", async (event) => {
     lastPayload = "";
     formPanel.hidden = true;
     document.querySelector("#intro").hidden = true;
-    document.querySelector("#source-explainer").hidden = true;
     report.hidden = false;
     render(result);
     report.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -215,7 +184,7 @@ function schedulePoll() {
       if (result.status === "running") schedulePoll();
     } catch (error) {
       showFormError(error.message);
-      report.prepend(element("div", "notice notice-demo", error.message));
+      report.prepend(element("div", "notice notice-neutral", error.message));
     }
   }, 600);
 }
@@ -224,11 +193,8 @@ function render(result) {
   const payload = JSON.stringify(result);
   if (payload === lastPayload) return;
   lastPayload = payload;
-  updateMode(Object.fromEntries(Object.entries(result.sources).map(([name, state]) => [name, state.demo ? "demo" : "live"])));
   renderRisk(result);
   renderSources(result.sources);
-  const nextSteps = document.querySelector("#next-steps");
-  nextSteps.replaceChildren(...result.next_steps.map((step) => element("li", "", step)));
 }
 
 function renderRisk(result) {
@@ -240,7 +206,6 @@ function renderRisk(result) {
     : result.status === "waiting_manual"
       ? "Нужно действие в окне Edge"
       : result.risk.complete ? "Проверка завершена" : "Проверка неполна";
-  document.querySelector("#risk-expiry").textContent = `Результат будет удалён из памяти: ${new Date(result.expires_at).toLocaleString("ru-RU")}`;
   const triggers = document.querySelector("#risk-triggers");
   triggers.replaceChildren(...result.risk.triggers.map((trigger) => element("li", "", trigger)));
 }
@@ -254,11 +219,8 @@ function renderSource(state) {
   const card = element("article", "source-card");
   const header = element("div", "source-header");
   const titleBlock = element("div");
-  titleBlock.append(
-    element("h3", "", SOURCE_LABELS[state.source] || state.source),
-    element("p", "source-coverage", state.coverage),
-    element("p", state.demo ? "source-mode" : "source-mode live", state.demo ? "Демонстрационный адаптер" : "Официальный ответ источника"),
-  );
+  const isRegionalCourtSearch = state.source === "sudrf" && !state.demo;
+  titleBlock.append(element("h3", "", SOURCE_LABELS[state.source] || state.source));
   header.append(titleBlock, element("span", `status-pill ${state.status}`, STATUS_LABELS[state.status] || state.status));
   card.append(header, element("p", "source-message", state.message));
 
@@ -271,13 +233,18 @@ function renderSource(state) {
   if (state.findings.length) {
     card.append(renderFindings(state.findings));
   } else if (state.status === "not_found") {
-    card.append(element("p", "notice notice-neutral", "Источник сообщил об отсутствии находок. Это не исключает неполноту данных."));
+    card.append(element("p", "notice notice-neutral", "Источник сообщил об отсутствии находок."));
   }
 
   const footer = element("div", "source-footer");
   footer.append(element("span", "", state.finished_at ? `Получено: ${new Date(state.finished_at).toLocaleTimeString("ru-RU")}` : "Ожидаем ответ"));
-  const link = safeLink(state.manual_url, "Проверить на официальном сайте ↗");
+  const linkLabel = isRegionalCourtSearch ? "Официальный портал Москвы ↗" : "Проверить на официальном сайте ↗";
+  const link = safeLink(state.manual_url, linkLabel);
   if (link) footer.append(link);
+  if (isRegionalCourtSearch) {
+    const aggregatorLink = safeLink("https://reputation.su/search", "Открыть сторонний агрегатор ↗");
+    if (aggregatorLink) footer.append(aggregatorLink);
+  }
   card.append(footer);
   return card;
 }
@@ -299,10 +266,25 @@ function renderCaptcha(state) {
   input.placeholder = "Код с картинки";
   const button = element("button", "primary-button", "Продолжить");
   button.type = "submit";
-  captchaForm.append(input, button);
+  const retryButton = element("button", "secondary-button captcha-retry", "Повторить ввод");
+  retryButton.type = "button";
+  retryButton.dataset.action = "retry-fssp-captcha";
+  retryButton.setAttribute("aria-label", "Повторить ввод капчи ФССП");
+  const errorBox = element("p", "form-error", "");
+  errorBox.hidden = true;
+  errorBox.setAttribute("role", "alert");
+  retryButton.addEventListener("click", () => {
+    captchaForm.reset();
+    errorBox.hidden = true;
+    input.removeAttribute("aria-invalid");
+    input.focus();
+  });
+  captchaForm.append(input, button, retryButton);
   captchaForm.addEventListener("submit", async (event) => {
     event.preventDefault();
     button.disabled = true;
+    retryButton.disabled = true;
+    errorBox.hidden = true;
     try {
       const result = await api(`/api/checks/${activeCheckId}/sources/${state.source}/captcha`, {
         method: "POST",
@@ -311,12 +293,15 @@ function renderCaptcha(state) {
       render(result);
       schedulePoll();
     } catch (error) {
-      box.append(element("p", "form-error", error.message));
+      errorBox.textContent = error.message;
+      errorBox.hidden = false;
+      input.setAttribute("aria-invalid", "true");
     } finally {
       button.disabled = false;
+      retryButton.disabled = false;
     }
   });
-  box.append(image, captchaForm);
+  box.append(image, captchaForm, errorBox);
   return box;
 }
 
@@ -402,9 +387,7 @@ document.querySelector("#new-check").addEventListener("click", async () => {
   report.hidden = true;
   formPanel.hidden = false;
   document.querySelector("#intro").hidden = false;
-  document.querySelector("#source-explainer").hidden = false;
   window.scrollTo({ top: 0, behavior: "smooth" });
 });
 
-loadMode();
 loadRegions();

@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="Демонстрационный MVP проверки продавца автомобиля по открытым источникам">
-  <title>SellerCheck — проверка продавца автомобиля</title>
+  <meta name="description" content="MVP проверки продавца автомобиля по открытым источникам">
+  <title>SellerCheck — MVP проверки продавца</title>
   <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/static/styles.css">
   <script src="/static/app.js" defer></script>
@@ -15,27 +15,20 @@
       <span class="brand-mark" aria-hidden="true">SC</span>
       <span>SellerCheck</span>
     </a>
-    <span class="demo-badge" id="mode-badge">MVP · демо</span>
+    <span class="demo-badge">MVP</span>
   </header>
 
   <main>
+    <aside class="notice notice-test">
+      <strong>Тестовый образец.</strong> Результаты могут быть демонстрационными или неполными — все данные нужно перепроверять самостоятельно.
+    </aside>
+
     <section class="hero" id="intro">
-      <p class="eyebrow">Проверка до оплаты и осмотра</p>
       <h1>Проверьте продавца перед покупкой автомобиля</h1>
-      <p class="hero-text">Сведём сведения из открытых источников в один отчёт и покажем, что требует дополнительной проверки.</p>
-      <div class="notice notice-demo" id="intro-mode-notice">
-        <strong>Демонстрационный режим.</strong> Сейчас используются мок-адаптеры без обращения к источникам. Показанные находки не относятся к введённому человеку.
-      </div>
     </section>
 
     <section class="panel form-panel" id="check-panel" aria-labelledby="form-title">
-      <div class="section-heading">
-        <span class="step">01</span>
-        <div>
-          <h2 id="form-title">Данные продавца</h2>
-          <p>Поля со звёздочкой обязательны. Данные обрабатываются в памяти и не сохраняются в базу.</p>
-        </div>
-      </div>
+      <h2 id="form-title">Данные продавца</h2>
 
       <form id="seller-form" novalidate>
         <div class="form-grid three-columns">
@@ -50,7 +43,6 @@
           <label class="field">
             <span>Отчество</span>
             <input name="patronymic" autocomplete="off" minlength="2" maxlength="64" placeholder="Иванович">
-            <small>Без отчества выше риск совпадения с тёзкой.</small>
           </label>
         </div>
 
@@ -58,7 +50,6 @@
           <label class="field">
             <span>Дата рождения *</span>
             <input name="birth_date" inputmode="numeric" autocomplete="off" required pattern="\d{2}\.\d{2}\.\d{4}" placeholder="ДД.ММ.ГГГГ">
-            <small>Нужна полная дата: ФССП не ищет только по году.</small>
           </label>
           <div class="field">
             <span id="regions-label">Регионы поиска *</span>
@@ -68,12 +59,11 @@
                 <span class="muted">Загружаем список…</span>
               </div>
             </details>
-            <small>Выберите до 10 регионов продавца или автомобиля. «Все регионы» — отдельный вариант.</small>
           </div>
         </div>
 
         <details class="optional-fields">
-          <summary>Дополнительные данные для уточнения</summary>
+          <summary>Дополнительные данные</summary>
           <div class="form-grid three-columns optional-grid">
             <label class="field">
               <span>ИНН продавца</span>
@@ -88,31 +78,22 @@
               <input name="city" autocomplete="off" maxlength="100" placeholder="Необязательно">
             </label>
           </div>
-          <p class="muted">В демонстрационной фазе эти поля не передаются внешним источникам. В реальных адаптерах они будут использоваться только при наличии соответствующей поддержки.</p>
         </details>
 
         <label class="consent">
           <input type="checkbox" name="consent" required>
-          <span>Я подтверждаю, что проверяю контрагента в связи с намерением купить автомобиль, и понимаю, что данные берутся из открытых источников.</span>
+          <span>Подтверждаю законный интерес в проверке продавца перед покупкой автомобиля.</span>
         </label>
 
         <div class="form-error" id="form-error" role="alert" hidden></div>
-        <button class="primary-button" type="submit" id="submit-button">Начать проверку <span aria-hidden="true">→</span></button>
-        <p class="privacy-note">Не указывайте данные без законного основания. Запрос не записывается в файлы; результат удаляется из памяти через 15 минут.</p>
+        <button class="primary-button" type="submit" id="submit-button">Начать проверку</button>
       </form>
     </section>
 
     <section id="report" aria-live="polite" hidden>
       <div class="report-toolbar">
-        <div>
-          <p class="eyebrow">Результат проверки</p>
-          <h2>Отчёт о рисках</h2>
-        </div>
+        <h2>Результат проверки</h2>
         <button class="secondary-button" id="new-check" type="button">Новая проверка</button>
-      </div>
-
-      <div class="notice notice-demo" id="report-mode-notice">
-        <strong>Демо, не реальная проверка.</strong> Все записи ниже созданы моками и не относятся к продавцу. Код капчи для демонстрации — <strong>1234</strong>.
       </div>
 
       <article class="risk-card" id="risk-card">
@@ -123,41 +104,14 @@
             <h3 id="risk-label">Ждём ответы источников</h3>
           </div>
         </div>
-        <p class="risk-expiry" id="risk-expiry"></p>
         <ul class="trigger-list" id="risk-triggers"></ul>
       </article>
 
       <div class="sources-heading">
         <h2>Источники</h2>
-        <span>Готовые блоки появляются независимо</span>
       </div>
       <div class="sources" id="sources"></div>
-
-      <section class="panel checklist-panel">
-        <h2>Что делать дальше</h2>
-        <ul class="checklist" id="next-steps"></ul>
-        <div class="notice notice-neutral">
-          <strong>Арбитражные дела проверяются отдельно.</strong> Они не входят в три источника этого MVP. Дополнительно проверьте VIN, залог и ограничения на регистрационные действия.
-        </div>
-      </section>
-
-      <section class="legal-disclaimer">
-        <h2>Важно понимать</h2>
-        <p>Данные из открытых источников могут быть неполными или устаревшими. Совпадение по ФИО не доказывает, что запись относится именно к продавцу. Сервис не даёт юридических заключений и не является основанием для обвинения кого-либо.</p>
-        <p>Официальные источники: <a href="https://bankrot.fedresurs.ru/bankrupts" target="_blank" rel="noopener noreferrer">ЕФРСБ</a>, <a href="https://sudrf.ru/" target="_blank" rel="noopener noreferrer">ГАС РФ «Правосудие»</a>, <a href="https://fssp.gov.ru/iss/ip" target="_blank" rel="noopener noreferrer">ФССП</a>.</p>
-      </section>
-    </section>
-
-    <section class="source-explainer" id="source-explainer">
-      <article><span>01</span><h3>Банкротства</h3><p>Федресурс и сообщения о финансовом состоянии.</p></article>
-      <article><span>02</span><h3>Судебные дела</h3><p>Ограниченное покрытие и обязательная проверка совпадений.</p></article>
-      <article><span>03</span><h3>Исполнительные производства</h3><p>ФССП, полная дата рождения и ручной ввод капчи.</p></article>
     </section>
   </main>
-
-  <footer>
-    <span>SellerCheck · MVP</span>
-    <span>Без аналитики, сторонних шрифтов и сохранения истории</span>
-  </footer>
 </body>
 </html>

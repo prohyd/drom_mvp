@@ -7,6 +7,7 @@ import httpx
 import pytest
 
 from app.models import MatchConfidence, SellerQuery, SourceStatus
+from app.sources.captcha import ImageCaptchaSolver
 from app.sources.fssp import (
     FsspAdapter,
     FsspParseError,
@@ -308,5 +309,124 @@ def test_persistent_connect_timeout_has_specific_message(query_payload: dict) ->
         assert "установить соединение" in state.message
         assert clients[0].is_closed
         assert adapter.start_timeout > adapter.timeout * 2
+
+    asyncio.run(scenario())
+
+
+def test_captcha_service_receives_image_and_returns_answer(query_payload: dict) -> None:
+    from urllib.parse import parse_qs
+
+    requests: list[httpx.Request] = []
+    poll_calls = 0
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal poll_calls
+        requests.append(request)
+        if request.url.host == "2captcha.com":
+            if request.url.path == "/in.php":
+                form = parse_qs(request.content.decode("utf-8"))
+                expected_image = parse_captcha(fixture("captcha.html")).image.split(",", 1)[1]
+                assert request.method == "POST"
+                assert form["key"] == ["test-api-key"]
+                assert form["method"] == ["base64"]
+                assert form["body"] == [expected_image]
+                assert form["json"] == ["1"]
+                return httpx.Response(200, json={"status": 1, "request": "task-1"})
+            assert request.url.path == "/res.php"
+            assert request.url.params["id"] == "task-1"
+            assert request.url.params["action"] == "get"
+            poll_calls += 1
+            if poll_calls == 1:
+                return httpx.Response(200, json={"status": 0, "request": "CAPCHA_NOT_READY"})
+            return httpx.Response(200, json={"status": 1, "request": "Ab12"})
+
+        if "code" not in request.url.params:
+            return jsonp(fixture("captcha.html"))
+        assert request.url.params["code"] == "Ab12"
+        assert request.url.params["code_id"] == "fixture-code-1"
+        return jsonp(fixture("results.html"))
+
+    async def scenario() -> None:
+        transport = httpx.MockTransport(handler)
+        clients: list[httpx.AsyncClient] = []
+
+        def client_factory() -> httpx.AsyncClient:
+            client = httpx.AsyncClient(transport=transport)
+            clients.append(client)
+            return client
+
+        solver = ImageCaptchaSolver("test-api-key", poll_interval=0, client_factory=client_factory)
+        adapter = FsspAdapter(
+            "tests@example.invalid",
+            min_request_interval=0,
+            captcha_solver=solver,
+            client_factory=client_factory,
+        )
+        try:
+            result = await adapter.start(seller_query(query_payload))
+            assert result.status is SourceStatus.OK
+            assert result.captcha_token is None
+            assert len(result.findings) == 1
+            assert adapter._sessions == {}
+            assert adapter.start_timeout > 50
+        finally:
+            await adapter.close()
+        assert all(client.is_closed for client in clients)
+
+    asyncio.run(scenario())
+    assert [request.url.host for request in requests] == [
+        "is-go.fssp.gov.ru",
+        "2captcha.com",
+        "2captcha.com",
+        "2captcha.com",
+        "is-go.fssp.gov.ru",
+    ]
+    assert poll_calls == 2
+
+
+def test_captcha_service_error_falls_back_to_manual_answer(query_payload: dict) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "rucaptcha.com":
+            return httpx.Response(200, json={"status": 0, "request": "ERROR_ZERO_BALANCE"})
+        if "code" not in request.url.params:
+            return jsonp(fixture("captcha.html"))
+        assert request.url.params["code"] == "Ab12"
+        return jsonp(fixture("not_found.html"))
+
+    async def scenario() -> None:
+        transport = httpx.MockTransport(handler)
+        clients: list[httpx.AsyncClient] = []
+
+        def client_factory() -> httpx.AsyncClient:
+            client = httpx.AsyncClient(transport=transport)
+            clients.append(client)
+            return client
+
+        solver = ImageCaptchaSolver(
+            "test-api-key",
+            provider="rucaptcha",
+            poll_interval=0,
+            client_factory=client_factory,
+        )
+        adapter = FsspAdapter(
+            "tests@example.invalid",
+            min_request_interval=0,
+            captcha_solver=solver,
+            client_factory=client_factory,
+        )
+        try:
+            fallback = await adapter.start(seller_query(query_payload))
+            assert fallback.status is SourceStatus.CAPTCHA_REQUIRED
+            assert "вручную" in fallback.message
+            assert fallback.captcha_token
+            assert clients[0].is_closed is False
+            assert clients[1].is_closed is True
+
+            result = await adapter.submit_captcha(fallback.captcha_token, "Ab12")
+            assert result.status is SourceStatus.NOT_FOUND
+            assert adapter._sessions == {}
+            assert all(client.is_closed for client in clients)
+        finally:
+            await adapter.close()
 
     asyncio.run(scenario())

@@ -165,3 +165,18 @@ def test_check_creation_limit_does_not_count_page_requests(query_payload: dict) 
             assert client.get("/api/health").status_code == 200
         created = client.post("/api/checks", json=query_payload)
         assert created.status_code == 202
+
+
+def test_live_fssp_configures_selected_captcha_provider(monkeypatch) -> None:
+    from app.models import SourceName
+
+    monkeypatch.setenv("SELLERCHECK_FSSP_MODE", "live")
+    monkeypatch.setenv("SELLERCHECK_FSSP_CONTACT", "tests@example.invalid")
+    monkeypatch.setenv("SELLERCHECK_FSSP_CAPTCHA_PROVIDER", "rucaptcha")
+    monkeypatch.setenv("SELLERCHECK_FSSP_CAPTCHA_API_KEY", "test-api-key")
+
+    with TestClient(create_app(demo_delay=0)) as client:
+        adapter = client.app.state.check_service.adapters[SourceName.FSSP]
+        assert adapter.captcha_solver is not None
+        assert adapter.captcha_solver.provider == "rucaptcha"
+        assert "автоматическая капча" in adapter.coverage

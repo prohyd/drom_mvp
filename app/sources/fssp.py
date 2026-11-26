@@ -28,6 +28,7 @@ from app.models import (
     utcnow,
 )
 from app.sources.base import SourceAdapter
+from app.sources.captcha import CaptchaSolveError, ImageCaptchaSolver
 
 MANUAL_URL = "https://fssp.gov.ru/iss/ip"
 SEARCH_URL = "https://is-go.fssp.gov.ru/ajax_search"
@@ -284,6 +285,7 @@ class FsspAdapter(SourceAdapter):
         timeout: float = 20,
         session_ttl: timedelta = timedelta(minutes=15),
         min_request_interval: float = 1.0,
+        captcha_solver: ImageCaptchaSolver | None = None,
         client_factory: Callable[[], httpx.AsyncClient] | None = None,
     ) -> None:
         contact = contact.strip()
@@ -293,6 +295,14 @@ class FsspAdapter(SourceAdapter):
         self.timeout = timeout
         self.session_ttl = session_ttl
         self.min_request_interval = min_request_interval
+        self.captcha_solver = captcha_solver
+        if captcha_solver:
+            self.coverage = (
+                "Официальный банк данных исполнительных производств; выбранные регионы; "
+                f"автоматическая капча через {captcha_solver.provider}, при ошибке — ручной ввод"
+            )
+            # Initial FSSP retry, solver upload/polling, and the final FSSP request.
+            self.start_timeout = 3 * timeout + 2 * captcha_solver.timeout + captcha_solver.max_wait + 6
         self._client_factory = client_factory or self._create_client
         self._sessions: dict[str, _CaptchaSession] = {}
         self._throttle_lock = asyncio.Lock()
@@ -426,7 +436,17 @@ class FsspAdapter(SourceAdapter):
                 expires_at=utcnow() + self.session_ttl,
             )
             token = self._save_session(session)
-            return self._captcha_state(token, details.image, "Введите код с картинки для проверки в ФССП")
+            if self.captcha_solver is None:
+                return self._captcha_state(token, details.image, "Введите код с картинки для проверки в ФССП")
+            try:
+                answer = await self.captcha_solver.solve(details.image)
+            except CaptchaSolveError:
+                return self._captcha_state(
+                    token,
+                    details.image,
+                    "Сервис не смог распознать капчу. Введите код с картинки вручную",
+                )
+            return await self.submit_captcha(token, answer)
         result = self._result_state(html, query)
         await client.aclose()
         return result

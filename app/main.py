@@ -16,7 +16,9 @@ from app.api.routes import router
 from app.core.checks import CheckService
 from app.core.session_store import SessionStore
 from app.models import SourceName
+from app.sources.captcha import CAPTCHA_PROVIDERS, ImageCaptchaSolver
 from app.sources.fedresurs import FedresursBrowserAdapter
+from app.sources.fedresurs_rest import FedresursRestAdapter
 from app.sources.fssp import FsspAdapter
 from app.sources.mock import demo_adapters
 from app.sources.sudrf import MoscowSudrfAdapter
@@ -85,23 +87,40 @@ def create_app(demo_delay: float | None = None) -> FastAPI:
         demo_delay = float(os.getenv("SELLERCHECK_DEMO_DELAY", "0.35"))
     adapters = demo_adapters(demo_delay)
     fedresurs_mode = os.getenv("SELLERCHECK_FEDRESURS_MODE", "demo").strip().lower()
-    if fedresurs_mode not in {"demo", "browser"}:
-        raise ValueError("SELLERCHECK_FEDRESURS_MODE должен быть demo или browser")
-    if fedresurs_mode == "browser":
+    if fedresurs_mode not in {"demo", "browser", "browser-auto", "rest", "rest-demo"}:
+        raise ValueError("SELLERCHECK_FEDRESURS_MODE должен быть demo, browser, browser-auto, rest-demo или rest")
+    if fedresurs_mode in {"browser", "browser-auto"}:
         channel = os.getenv("SELLERCHECK_FEDRESURS_BROWSER_CHANNEL", "msedge").strip().lower()
-        adapters[SourceName.FEDRESURS] = FedresursBrowserAdapter(channel=channel)
+        adapters[SourceName.FEDRESURS] = FedresursBrowserAdapter(
+            channel=channel,
+            automatic=fedresurs_mode == "browser-auto",
+        )
+    if fedresurs_mode in {"rest", "rest-demo"}:
+        adapters[SourceName.FEDRESURS] = FedresursRestAdapter(
+            login=os.getenv("SELLERCHECK_FEDRESURS_REST_LOGIN", ""),
+            password=os.getenv("SELLERCHECK_FEDRESURS_REST_PASSWORD", ""),
+            environment="demo" if fedresurs_mode == "rest-demo" else "prod",
+        )
 
     fssp_mode = os.getenv("SELLERCHECK_FSSP_MODE", "demo").strip().lower()
     if fssp_mode not in {"demo", "live"}:
         raise ValueError("SELLERCHECK_FSSP_MODE должен быть demo или live")
     if fssp_mode == "live":
         contact = os.getenv("SELLERCHECK_FSSP_CONTACT", "")
-        adapters[SourceName.FSSP] = FsspAdapter(contact)
+        captcha_provider = os.getenv("SELLERCHECK_FSSP_CAPTCHA_PROVIDER", "2captcha").strip().lower()
+        if captcha_provider not in CAPTCHA_PROVIDERS:
+            raise ValueError("SELLERCHECK_FSSP_CAPTCHA_PROVIDER должен быть 2captcha или rucaptcha")
+        captcha_key = os.getenv("SELLERCHECK_FSSP_CAPTCHA_API_KEY", "")
+        if captcha_key.strip():
+            solver = ImageCaptchaSolver(captcha_key, provider=captcha_provider)
+            adapters[SourceName.FSSP] = FsspAdapter(contact, captcha_solver=solver)
+        else:
+            adapters[SourceName.FSSP] = FsspAdapter(contact)
 
     sudrf_mode = os.getenv("SELLERCHECK_SUDRF_MODE", "demo").strip().lower()
-    if sudrf_mode not in {"demo", "moscow"}:
-        raise ValueError("SELLERCHECK_SUDRF_MODE должен быть demo или moscow")
-    if sudrf_mode == "moscow":
+    if sudrf_mode not in {"demo", "live", "moscow"}:
+        raise ValueError("SELLERCHECK_SUDRF_MODE должен быть demo или live; moscow поддерживается для совместимости")
+    if sudrf_mode in {"live", "moscow"}:
         contact = os.getenv("SELLERCHECK_SUDRF_CONTACT") or os.getenv("SELLERCHECK_FSSP_CONTACT", "")
         adapters[SourceName.SUDRF] = MoscowSudrfAdapter(contact)
 

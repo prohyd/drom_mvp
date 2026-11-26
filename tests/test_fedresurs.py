@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import asyncio
 import json
 import time
@@ -48,19 +50,69 @@ class FakeNetworkResponse:
         return self._body
 
 
+class FakeButton:
+    def __init__(self, page: FakePage) -> None:
+        self.page = page
+
+    async def is_visible(self) -> bool:
+        return True
+
+    async def click(self, **kwargs) -> None:
+        self.page.click_count += 1
+        if self.page.click_error:
+            raise RuntimeError("synthetic click error")
+        if self.page.auto_response:
+            url = f"https://bankrot.fedresurs.ru/backend/prsnbankrupts?{urlencode({'searchString': self.page.field.value})}"
+            self.page.emit(FakeNetworkResponse(url, {"total": 0, "pageData": []}))
+
+
+class FakeLocatorList:
+    def __init__(self, items: list) -> None:
+        self.items = items
+
+    async def count(self) -> int:
+        return len(self.items)
+
+    def nth(self, index: int):
+        return self.items[index]
+
+
+class FakeForm:
+    def __init__(self, page: FakePage) -> None:
+        self.page = page
+
+    async def wait_for(self, **kwargs) -> None:
+        return None
+
+    def locator(self, selector: str) -> FakeLocatorList:
+        assert selector == 'button[type="submit"]'
+        return FakeLocatorList([self.page.button])
+
+    def get_by_role(self, role: str, **kwargs) -> FakeLocatorList:
+        assert role == "button"
+        return FakeLocatorList([])
+
+
 class FakePage:
-    def __init__(self, status: int) -> None:
+    def __init__(self, status: int, auto_response: bool = False, click_error: bool = False) -> None:
         self.status = status
         self.field = FakeField()
         self.handlers = []
         self.closed = False
+        self.auto_response = auto_response
+        self.click_error = click_error
+        self.click_count = 0
+        self.button = FakeButton(self)
+        self.form = FakeForm(self)
 
     async def goto(self, *args, **kwargs) -> FakeNavigationResponse:
         return FakeNavigationResponse(self.status)
 
-    def locator(self, selector: str) -> FakeField:
-        assert selector == 'input[formcontrolname="searchString"]'
-        return self.field
+    def locator(self, selector: str):
+        if selector == 'input[formcontrolname="searchString"]':
+            return self.field
+        assert selector == 'form:has(input[formcontrolname="searchString"])'
+        return self.form
 
     def on(self, event: str, handler) -> None:
         assert event == "response"
@@ -75,8 +127,8 @@ class FakePage:
 
 
 class FakeContext:
-    def __init__(self, status: int) -> None:
-        self.page = FakePage(status)
+    def __init__(self, status: int, auto_response: bool = False, click_error: bool = False) -> None:
+        self.page = FakePage(status, auto_response=auto_response, click_error=click_error)
         self.closed = False
 
     async def new_page(self) -> FakePage:
@@ -88,13 +140,15 @@ class FakeContext:
 
 
 class FakeBrowser:
-    def __init__(self, status: int = 200) -> None:
+    def __init__(self, status: int = 200, auto_response: bool = False, click_error: bool = False) -> None:
         self.status = status
+        self.auto_response = auto_response
+        self.click_error = click_error
         self.contexts: list[FakeContext] = []
         self.connected = True
 
     async def new_context(self, **kwargs) -> FakeContext:
-        context = FakeContext(self.status)
+        context = FakeContext(self.status, auto_response=self.auto_response, click_error=self.click_error)
         self.contexts.append(context)
         return context
 
@@ -105,9 +159,16 @@ class FakeBrowser:
         self.connected = False
 
 
-def make_adapter(monkeypatch, status: int = 200) -> tuple[FedresursBrowserAdapter, FakeBrowser]:
-    adapter = FedresursBrowserAdapter()
-    browser = FakeBrowser(status)
+def make_adapter(
+    monkeypatch,
+    status: int = 200,
+    *,
+    automatic: bool = False,
+    auto_response: bool = False,
+    click_error: bool = False,
+) -> tuple[FedresursBrowserAdapter, FakeBrowser]:
+    adapter = FedresursBrowserAdapter(automatic=automatic)
+    browser = FakeBrowser(status, auto_response=auto_response, click_error=click_error)
 
     async def ensure_browser() -> FakeBrowser:
         return browser

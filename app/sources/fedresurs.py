@@ -98,7 +98,9 @@ def parse_fedresurs_payload(payload: Any, query: SellerQuery) -> tuple[int, list
         if nested is not None and not isinstance(nested, dict):
             raise FedresursParseError("Сведения должника ЕФРСБ имеют неподдерживаемый формат")
         record = {**item, **(nested or {})}
-        fio = _string(record, "fio", "fullName", "name") or ""
+        fio = _string(record, "fio", "fullName", "name") or " ".join(
+            filter(None, [_string(record, "lastName"), _string(record, "firstName"), _string(record, "middleName")])
+        )
         normalized_fio = _normalized(fio)
         record_inn = _string(record, "inn", "INN")
         birth_date = _date(_string(record, "birthDate", "birthdate", "birth_date"))
@@ -158,11 +160,19 @@ class FedresursBrowserAdapter(SourceAdapter):
         self,
         *,
         channel: str = "msedge",
+        automatic: bool = False,
         session_ttl: timedelta = timedelta(minutes=15),
     ) -> None:
         if channel not in {"msedge", "chromium"}:
             raise ValueError("SELLERCHECK_FEDRESURS_BROWSER_CHANNEL должен быть msedge или chromium")
         self.channel = channel
+        self.automatic = automatic
+        self.automatic_result_timeout = 12.0
+        self.coverage = (
+            "Официальный поиск ЕФРСБ в отдельном окне Edge; автоматический запуск с ручным fallback; текущая страница результата"
+            if automatic
+            else "Официальный поиск ЕФРСБ в отдельном окне Edge; ручной запуск; текущая страница результата"
+        )
         self.session_ttl = session_ttl
         self._playwright: Playwright | None = None
         self._browser: Browser | None = None
@@ -234,10 +244,12 @@ class FedresursBrowserAdapter(SourceAdapter):
             await self._fill_search(session)
             token = secrets.token_urlsafe(32)
             self._sessions[token] = session
-            return self._manual_state(
-                token,
-                "В отдельном окне Edge проверьте заполненный запрос, пройдите проверку сайта, если она появится, и нажмите поиск. После загрузки результата вернитесь сюда и нажмите «Считать результаты»",
-            )
+            if not self.automatic:
+                return self._manual_state(
+                    token,
+                    "В отдельном окне Edge проверьте заполненный запрос, пройдите проверку сайта, если она появится, и нажмите поиск. После загрузки результата вернитесь сюда и нажмите «Считать результаты»",
+                )
+            return await self._start_automatic_search(token, session)
         except asyncio.CancelledError:
             if context:
                 await context.close()
@@ -246,6 +258,48 @@ class FedresursBrowserAdapter(SourceAdapter):
             if context:
                 await context.close()
             return self._state(SourceStatus.UNAVAILABLE, "Не удалось открыть форму Федресурса в Edge; проверьте установку Playwright и браузера")
+
+    async def _start_automatic_search(self, token: str, session: _BrowserSession) -> SourceState:
+        if not await self._click_search(session):
+            return self._manual_state(
+                token,
+                "Не удалось автоматически нажать поиск. В открытом окне Edge пройдите проверку сайта, если она появилась, нажмите «Найти», затем нажмите «Считать результаты»",
+            )
+
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self.automatic_result_timeout
+        while loop.time() < deadline:
+            if session.payload is not None or session.response_error or session.page.is_closed():
+                return await self.collect_manual(token)
+            await asyncio.sleep(0.05)
+        if session.capture_tasks:
+            await asyncio.gather(*list(session.capture_tasks))
+        if session.payload is not None or session.response_error or session.page.is_closed():
+            return await self.collect_manual(token)
+        return self._manual_state(
+            token,
+            "Поиск нажат автоматически, но ответ пока не получен. В окне Edge пройдите проверку сайта, если она появилась, дождитесь результата и нажмите «Считать результаты»",
+        )
+
+    async def _click_search(self, session: _BrowserSession) -> bool:
+        try:
+            form = session.page.locator('form:has(input[formcontrolname="searchString"])')
+            await form.wait_for(state="visible", timeout=5_000)
+            if await self._click_first_visible(form.locator('button[type="submit"]')):
+                return True
+            named_buttons = form.get_by_role("button", name=re.compile(r"^\s*(Найти|Поиск)\s*$", re.IGNORECASE))
+            return await self._click_first_visible(named_buttons)
+        except Exception:
+            return False
+
+    @staticmethod
+    async def _click_first_visible(locator: Any) -> bool:
+        for index in range(await locator.count()):
+            button = locator.nth(index)
+            if await button.is_visible():
+                await button.click(timeout=5_000)
+                return True
+        return False
 
     async def _fill_search(self, session: _BrowserSession) -> bool:
         try:
