@@ -401,8 +401,7 @@ def test_full_api_flow_in_live_mode(query_payload: dict, monkeypatch, mode: str)
         sudrf = result["sources"]["sudrf"]
         assert sudrf["demo"] is False
         assert sudrf["partial_coverage"] is True
-        assert result["risk"]["complete"] is False
-        assert any("Проверка неполна" in trigger for trigger in result["risk"]["triggers"])
+        assert all(trigger != "Проверка неполна: Судебные дела" for trigger in result["risk"]["triggers"])
         assert client.delete(f"/api/checks/{check_id}").status_code == 204
 
     assert len(clients) == 1 and clients[0].is_closed

@@ -31,6 +31,8 @@ def evaluate_risk(states: Iterable[SourceState]) -> RiskSummary:
 
     Low-confidence matches never produce a red result on their own. Missing,
     blocked or failed sources make the report incomplete and prevent green.
+    Limited source coverage remains visible in the source card, but does not
+    turn a successfully received empty response into a failed check.
     """
     states = list(states)
     red: list[str] = []
@@ -60,11 +62,11 @@ def evaluate_risk(states: Iterable[SourceState]) -> RiskSummary:
             else:
                 yellow.append(f"{label}: есть сведения, требующие внимания")
 
-    complete = all(s.status in {SourceStatus.OK, SourceStatus.NOT_FOUND} and not s.partial_coverage for s in states)
+    complete = all(s.status in {SourceStatus.OK, SourceStatus.NOT_FOUND} for s in states)
     incomplete = [
         SOURCE_LABELS[s.source.value]
         for s in states
-        if s.status not in {SourceStatus.OK, SourceStatus.NOT_FOUND} or s.partial_coverage
+        if s.status not in {SourceStatus.OK, SourceStatus.NOT_FOUND}
     ]
     if incomplete:
         yellow.append("Проверка неполна: " + ", ".join(incomplete))

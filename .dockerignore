@@ -1,8 +1,12 @@
 .venv
 .git
+.idea
 .recon
+.kimi-input
+node_modules
 __pycache__
 .pytest_cache
 tests
 *.pyc
+*.tar.gz
 .env

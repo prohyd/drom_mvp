@@ -18,6 +18,7 @@ from app.core.session_store import SessionStore
 from app.models import SourceName
 from app.sources.captcha import CAPTCHA_PROVIDERS, ImageCaptchaSolver
 from app.sources.fedresurs import FedresursBrowserAdapter
+from app.sources.fedresurs_cookie import FedresursCookieAdapter
 from app.sources.fedresurs_rest import FedresursRestAdapter
 from app.sources.fssp import FsspAdapter
 from app.sources.mock import demo_adapters
@@ -68,13 +69,14 @@ class SecurityHeadersMiddleware:
         async def send_with_headers(message: dict) -> None:
             if message["type"] == "http.response.start":
                 headers = message.setdefault("headers", [])
+                cache_control = b"public, max-age=300" if scope.get("path", "").startswith("/static/") else b"no-store"
                 values = {
                     b"x-content-type-options": b"nosniff",
                     b"x-frame-options": b"DENY",
                     b"referrer-policy": b"no-referrer",
                     b"permissions-policy": b"camera=(), microphone=(), geolocation=()",
-                    b"content-security-policy": b"default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
-                    b"cache-control": b"no-store",
+                    b"content-security-policy": b"default-src 'self'; img-src 'self' data:; style-src 'self' 'sha256-s0V95TlNdPQqOnGD+HSOy3m7cCPAGuVnwD+3eC7igA8='; script-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+                    b"cache-control": cache_control,
                 }
                 headers.extend((key, value) for key, value in values.items())
             await send(message)  # type: ignore[arg-type]
@@ -87,13 +89,18 @@ def create_app(demo_delay: float | None = None) -> FastAPI:
         demo_delay = float(os.getenv("SELLERCHECK_DEMO_DELAY", "0.35"))
     adapters = demo_adapters(demo_delay)
     fedresurs_mode = os.getenv("SELLERCHECK_FEDRESURS_MODE", "demo").strip().lower()
-    if fedresurs_mode not in {"demo", "browser", "browser-auto", "rest", "rest-demo"}:
-        raise ValueError("SELLERCHECK_FEDRESURS_MODE должен быть demo, browser, browser-auto, rest-demo или rest")
+    if fedresurs_mode not in {"demo", "cookie", "browser", "browser-auto", "rest", "rest-demo"}:
+        raise ValueError("SELLERCHECK_FEDRESURS_MODE должен быть demo, cookie, browser, browser-auto, rest-demo или rest")
+    if fedresurs_mode == "cookie":
+        adapters[SourceName.FEDRESURS] = FedresursCookieAdapter(
+            session_cookie=os.getenv("SELLERCHECK_FEDRESURS_COOKIE", ""),
+        )
     if fedresurs_mode in {"browser", "browser-auto"}:
         channel = os.getenv("SELLERCHECK_FEDRESURS_BROWSER_CHANNEL", "msedge").strip().lower()
         adapters[SourceName.FEDRESURS] = FedresursBrowserAdapter(
             channel=channel,
             automatic=fedresurs_mode == "browser-auto",
+            session_cookie=os.getenv("SELLERCHECK_FEDRESURS_COOKIE", ""),
         )
     if fedresurs_mode in {"rest", "rest-demo"}:
         adapters[SourceName.FEDRESURS] = FedresursRestAdapter(

@@ -60,7 +60,11 @@ def test_validation_and_security_headers(query_payload: dict) -> None:
         assert response.headers["x-content-type-options"] == "nosniff"
         assert response.headers["cache-control"] == "no-store"
         assert "default-src 'self'" in response.headers["content-security-policy"]
+        assert "'sha256-s0V95TlNdPQqOnGD+HSOy3m7cCPAGuVnwD+3eC7igA8='" in response.headers["content-security-policy"]
         assert "access-control-allow-origin" not in response.headers
+        static_response = client.get("/static/styles.css")
+        assert static_response.status_code == 200
+        assert static_response.headers["cache-control"] == "public, max-age=300"
 
 
 def test_demo_mode_endpoint() -> None:

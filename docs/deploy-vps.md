@@ -49,18 +49,20 @@ git clone URL_РЕПОЗИТОРИЯ sellercheck
 cd sellercheck
 ```
 
-Если удалённого репозитория нет, создайте архив на локальном компьютере в корне проекта. В Windows PowerShell:
+Если удалённого репозитория нет, создайте готовый серверный архив на локальном компьютере. В Windows PowerShell из корня проекта:
 
 ```powershell
-tar -czf ..\sellercheck.tar.gz --exclude=.git --exclude=.venv --exclude=node_modules --exclude=.env .
-scp ..\sellercheck.tar.gz ПОЛЬЗОВАТЕЛЬ@IP_VPS:~/
+powershell -ExecutionPolicy Bypass -File scripts/package-server.ps1
+scp .\sellercheck-server.tar.gz ПОЛЬЗОВАТЕЛЬ@IP_VPS:~/
 ```
+
+Скрипт включает только файлы, необходимые для сервера. Локальные `.env`, `.git`, `.venv`, `node_modules`, тесты и служебные файлы в архив не попадают.
 
 Затем на VPS:
 
 ```bash
 mkdir -p ~/sellercheck
-tar -xzf ~/sellercheck.tar.gz -C ~/sellercheck
+tar -xzf ~/sellercheck-server.tar.gz -C ~/sellercheck
 cd ~/sellercheck
 ```
 
@@ -106,8 +108,15 @@ SELLERCHECK_FEDRESURS_REST_PASSWORD=пароль_тестового_контур
 Из корня проекта на VPS:
 
 ```bash
-docker compose -f docker-compose.prod.yml build --pull
-docker compose -f docker-compose.prod.yml up -d
+bash scripts/server-deploy.sh
+```
+
+Скрипт проверит Docker, `.env` и домен, соберёт контейнеры, запустит приложение и покажет состояние сервисов. Если `.env` ещё не существует, он создаст его из безопасного шаблона и остановится, чтобы вы могли указать реальный домен.
+
+Тот же запуск вручную:
+
+```bash
+docker compose -f docker-compose.prod.yml up -d --build
 docker compose -f docker-compose.prod.yml ps
 ```
 

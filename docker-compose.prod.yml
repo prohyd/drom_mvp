@@ -2,6 +2,8 @@ services:
   sellercheck:
     build:
       context: .
+    init: true
+    stop_grace_period: 30s
     env_file:
       - .env
     command:
@@ -46,6 +48,7 @@ services:
       - "443:443/udp"
     environment:
       DOMAIN: ${DOMAIN:?Укажите DOMAIN в файле .env}
+      DOMAIN_SCHEME: ${DOMAIN_SCHEME:-https}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data

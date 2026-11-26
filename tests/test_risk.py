@@ -61,8 +61,17 @@ def test_successful_empty_sources_are_green() -> None:
     assert result.complete is True
 
 
-def test_partial_coverage_prevents_green_even_without_findings() -> None:
+def test_partial_coverage_does_not_invalidate_successful_empty_response() -> None:
     partial = state(SourceStatus.NOT_FOUND)
+    partial.partial_coverage = True
+    result = evaluate_risk([partial])
+    assert result.level is RiskLevel.GREEN
+    assert result.complete is True
+    assert all("Проверка неполна" not in trigger for trigger in result.triggers)
+
+
+def test_partial_coverage_does_not_hide_unavailable_source() -> None:
+    partial = state(SourceStatus.UNAVAILABLE)
     partial.partial_coverage = True
     result = evaluate_risk([partial])
     assert result.level is RiskLevel.YELLOW

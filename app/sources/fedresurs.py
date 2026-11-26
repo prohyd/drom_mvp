@@ -35,6 +35,27 @@ class FedresursParseError(RuntimeError):
     """The browser received a response that cannot be interpreted safely."""
 
 
+def parse_fedresurs_cookie(value: str) -> list[dict[str, str]]:
+    candidate = value.strip()
+    if candidate.lower().startswith("cookie:"):
+        candidate = candidate[7:].lstrip()
+    if not candidate:
+        return []
+    if "\r" in candidate or "\n" in candidate:
+        raise ValueError("SELLERCHECK_FEDRESURS_COOKIE должна быть задана одной строкой")
+
+    cookies: list[dict[str, str]] = []
+    for part in candidate.split(";"):
+        name, separator, cookie_value = part.strip().partition("=")
+        name = name.strip()
+        cookie_value = cookie_value.strip()
+        valid_name = re.fullmatch(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+", name)
+        if not separator or not valid_name or any(ord(char) < 0x20 or ord(char) == 0x7F for char in cookie_value):
+            raise ValueError("SELLERCHECK_FEDRESURS_COOKIE должна иметь формат имя=значение или Cookie: имя=значение")
+        cookies.append({"name": name, "value": cookie_value, "url": f"https://{ALLOWED_HOST}"})
+    return cookies
+
+
 @dataclass
 class _BrowserSession:
     context: BrowserContext
@@ -161,12 +182,14 @@ class FedresursBrowserAdapter(SourceAdapter):
         *,
         channel: str = "msedge",
         automatic: bool = False,
+        session_cookie: str = "",
         session_ttl: timedelta = timedelta(minutes=15),
     ) -> None:
         if channel not in {"msedge", "chromium"}:
             raise ValueError("SELLERCHECK_FEDRESURS_BROWSER_CHANNEL должен быть msedge или chromium")
         self.channel = channel
         self.automatic = automatic
+        self.session_cookies = parse_fedresurs_cookie(session_cookie)
         self.automatic_result_timeout = 12.0
         self.coverage = (
             "Официальный поиск ЕФРСБ в отдельном окне Edge; автоматический запуск с ручным fallback; текущая страница результата"
@@ -218,6 +241,8 @@ class FedresursBrowserAdapter(SourceAdapter):
         try:
             browser = await self._ensure_browser()
             context = await browser.new_context(locale="ru-RU")
+            if self.session_cookies:
+                await context.add_cookies(self.session_cookies)
             page = await context.new_page()
             response = await page.goto(MANUAL_URL, wait_until="domcontentloaded", timeout=20_000)
             if response is None:

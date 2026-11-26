@@ -1,4 +1,4 @@
-{$DOMAIN} {
+{$DOMAIN_SCHEME}://{$DOMAIN} {
 	encode zstd gzip
 
 	request_body {
