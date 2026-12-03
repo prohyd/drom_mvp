@@ -5,3 +5,8 @@ __pycache__/
 .pytest_cache/
 .env
 .DS_Store
+docs/
+tests/
+my_env.txt
+master_prompt_seller_check.md
+pytest.ini
