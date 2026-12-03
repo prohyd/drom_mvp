@@ -1,5 +1,0 @@
-
-ip 185.107.74.132
-user root
-port 22
-pass r+Ng1q3iaf
