@@ -184,3 +184,16 @@ def test_live_fssp_configures_selected_captcha_provider(monkeypatch) -> None:
         assert adapter.captcha_solver is not None
         assert adapter.captcha_solver.provider == "rucaptcha"
         assert "автоматическая капча" in adapter.coverage
+
+
+def test_live_fssp_configures_optional_proxy(monkeypatch) -> None:
+    from app.models import SourceName
+
+    monkeypatch.setenv("SELLERCHECK_FSSP_MODE", "live")
+    monkeypatch.setenv("SELLERCHECK_FSSP_CONTACT", "tests@example.invalid")
+    monkeypatch.setenv("SELLERCHECK_FSSP_PROXY", "http://proxy.example:8080")
+    monkeypatch.delenv("SELLERCHECK_FSSP_CAPTCHA_API_KEY", raising=False)
+
+    with TestClient(create_app(demo_delay=0)) as client:
+        adapter = client.app.state.check_service.adapters[SourceName.FSSP]
+        assert adapter.proxy == "http://proxy.example:8080"

@@ -25,6 +25,11 @@ if TYPE_CHECKING:
     from playwright.async_api import Browser, BrowserContext, Page, Playwright, Response
 
 MANUAL_URL = "https://bankrot.fedresurs.ru/bankrupts"
+PERSON_CARD_URL = "https://fedresurs.ru/persons"
+GUID_PATTERN = re.compile(
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}",
+    re.IGNORECASE,
+)
 ALLOWED_HOST = "bankrot.fedresurs.ru"
 SEARCH_PATH = "/backend/prsnbankrupts"
 MAX_RESPONSE_BYTES = 5 * 1024 * 1024
@@ -151,6 +156,12 @@ def parse_fedresurs_payload(payload: Any, query: SellerQuery) -> tuple[int, list
         case_number = _string(case, "number", "caseNumber", "caseNo")
         case_status = _string(case, "status", "statusName")
         modified = _date(_string(record, "dateLastModif", "dateLastModified", "date"))
+        debtor_guid = _string(record, "guid", "Guid", "GUID")
+        card_url = (
+            f"{PERSON_CARD_URL}/{debtor_guid}"
+            if debtor_guid and GUID_PATTERN.fullmatch(debtor_guid)
+            else MANUAL_URL
+        )
         findings.append(
             Finding(
                 source=SourceName.FEDRESURS,
@@ -160,7 +171,7 @@ def parse_fedresurs_payload(payload: Any, query: SellerQuery) -> tuple[int, list
                 status=case_status or "Запись ЕФРСБ; статус дела проверяется на официальном сайте",
                 case_number=case_number,
                 court_or_authority="ЕФРСБ / Федресурс",
-                url=MANUAL_URL,
+                url=card_url,
                 match_confidence=confidence,
                 raw_excerpt=match_basis,
             )

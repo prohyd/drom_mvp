@@ -201,7 +201,7 @@ def test_fio_and_birth_date_match(query_payload: dict) -> None:
     payload = {
         "total": 1,
         "pageData": [{
-            "guid": "synthetic-guid",
+            "guid": "00000000-0000-4000-8000-000000000001",
             "fio": "Иванов Иван Иванович",
             "birthDate": "1990-01-01",
             "dateLastModif": "2026-11-20T10:30:00Z",
@@ -213,7 +213,7 @@ def test_fio_and_birth_date_match(query_payload: dict) -> None:
     assert findings[0].match_confidence is MatchConfidence.MEDIUM
     assert findings[0].case_number == "А40-ДЕМО/26"
     assert findings[0].date.isoformat() == "2026-11-20"
-    assert findings[0].url == MANUAL_URL
+    assert findings[0].url == "https://fedresurs.ru/persons/00000000-0000-4000-8000-000000000001"
 
 
 def test_exact_inn_in_nested_data_is_high_confidence(query_payload: dict) -> None:

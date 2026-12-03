@@ -69,12 +69,31 @@ async function api(path, options = {}) {
   if (response.status === 204) return null;
   const data = await response.json().catch(() => ({}));
   if (!response.ok) {
-    const validation = Array.isArray(data.detail)
-      ? data.detail.map((item) => item.msg).join("; ")
-      : data.detail;
-    throw new Error(validation || "Не удалось выполнить запрос. Попробуйте ещё раз.");
+    const error = new Error(typeof data.detail === "string" ? data.detail : "Не удалось выполнить запрос. Попробуйте ещё раз.");
+    if (response.status === 422 && Array.isArray(data.detail)) error.validation = data.detail;
+    error.status = response.status;
+    throw error;
   }
   return data;
+}
+
+const regionSearch = document.querySelector("#region-search");
+const birthDateInput = form.querySelector('[name="birth_date"]');
+
+function normalizeRegionSearch(value) {
+  return value.toLocaleLowerCase("ru-RU").replace(/ё/g, "е").replace(/\s+/g, " ").trim();
+}
+
+function filterRegions() {
+  const query = normalizeRegionSearch(regionSearch.value);
+  const options = [...document.querySelectorAll("#region-options .region-option")];
+  let visible = 0;
+  options.forEach((option) => {
+    const matches = normalizeRegionSearch(option.dataset.search || "").includes(query);
+    option.hidden = !matches;
+    if (matches) visible += 1;
+  });
+  document.querySelector("#region-empty").hidden = visible !== 0;
 }
 
 async function loadRegions() {
@@ -84,18 +103,84 @@ async function loadRegions() {
     container.replaceChildren();
     regions.forEach((region) => {
       const label = element("label", "region-option");
+      const caption = String(region.code) === "-1" ? region.name : `${region.name} (${region.code})`;
+      label.dataset.search = caption;
       const checkbox = document.createElement("input");
       checkbox.type = "checkbox";
       checkbox.name = "regions";
       checkbox.value = region.code;
       checkbox.addEventListener("change", () => handleRegionChange(checkbox));
-      label.append(checkbox, element("span", "", `${region.name} (${region.code})`));
+      label.append(checkbox, element("span", "", caption));
       container.append(label);
     });
+    regionSearch.disabled = false;
+    filterRegions();
   } catch (error) {
+    regionSearch.disabled = true;
+    document.querySelector("#region-empty").hidden = true;
     container.replaceChildren(element("span", "muted", error.message));
   }
 }
+
+regionSearch.addEventListener("input", filterRegions);
+regionSearch.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") event.preventDefault();
+  if (event.key === "Escape") {
+    document.querySelector("#region-picker").open = false;
+    document.querySelector("#region-picker summary").focus();
+  }
+});
+document.querySelector("#region-picker").addEventListener("toggle", (event) => {
+  if (event.currentTarget.open) regionSearch.focus();
+});
+
+function formatBirthDate(value) {
+  const digits = value.replace(/\D/g, "").slice(0, 8);
+  if (digits.length <= 2) return digits;
+  if (digits.length <= 4) return `${digits.slice(0, 2)}.${digits.slice(2)}`;
+  return `${digits.slice(0, 2)}.${digits.slice(2, 4)}.${digits.slice(4)}`;
+}
+
+function applyBirthDateMask(caret) {
+  const digitsBeforeCaret = birthDateInput.value.slice(0, caret).replace(/\D/g, "").length;
+  birthDateInput.value = formatBirthDate(birthDateInput.value);
+  if (!digitsBeforeCaret) {
+    birthDateInput.setSelectionRange(0, 0);
+    return;
+  }
+  let seen = 0;
+  let position = birthDateInput.value.length;
+  for (let index = 0; index < birthDateInput.value.length; index += 1) {
+    if (/\d/.test(birthDateInput.value[index])) seen += 1;
+    if (seen === digitsBeforeCaret) {
+      position = index + 1;
+      break;
+    }
+  }
+  birthDateInput.setSelectionRange(position, position);
+}
+
+birthDateInput.addEventListener("input", () => {
+  applyBirthDateMask(birthDateInput.selectionStart ?? birthDateInput.value.length);
+});
+birthDateInput.addEventListener("keydown", (event) => {
+  const start = birthDateInput.selectionStart;
+  const end = birthDateInput.selectionEnd;
+  if (start === null || start !== end) return;
+  const value = birthDateInput.value;
+  let removeAt = -1;
+  let caret = start;
+  if (event.key === "Backspace" && value[start - 1] === ".") {
+    removeAt = start - 2;
+    caret = start - 2;
+  } else if (event.key === "Delete" && value[start] === ".") {
+    removeAt = start + 1;
+  }
+  if (removeAt < 0) return;
+  event.preventDefault();
+  birthDateInput.value = value.slice(0, removeAt) + value.slice(removeAt + 1);
+  applyBirthDateMask(caret);
+});
 
 function handleRegionChange(changed) {
   const boxes = [...document.querySelectorAll('input[name="regions"]')];
@@ -130,16 +215,36 @@ function queryFromForm() {
   };
 }
 
+const regionPicker = document.querySelector("#region-picker");
+const regionControl = regionPicker.querySelector("summary");
+
+document.addEventListener("click", (event) => {
+  if (!regionPicker.contains(event.target)) regionPicker.open = false;
+});
+
+function showInvalidFields(fields) {
+  fields.forEach((field) => field?.setAttribute("aria-invalid", "true"));
+  showFormError("Некорректные данные ввода");
+}
+
+function clearInvalidFields() {
+  form.querySelectorAll('[aria-invalid="true"]').forEach((field) => {
+    field.removeAttribute("aria-invalid");
+  });
+}
+
+form.addEventListener("input", (event) => {
+  const field = event.target.name === "regions" ? regionControl : event.target;
+  field.removeAttribute("aria-invalid");
+});
+
 function validateClient(query) {
-  if (!form.checkValidity()) {
-    form.reportValidity();
-    return false;
-  }
-  if (!query.regions.length) {
-    showFormError("Выберите хотя бы один регион поиска.");
-    return false;
-  }
-  return true;
+  const invalid = [...form.elements].filter((field) => field.validity && !field.validity.valid);
+  if (!query.regions.length) invalid.push(regionControl);
+  if (!invalid.length) return true;
+  showInvalidFields(invalid);
+  invalid[0].focus();
+  return false;
 }
 
 function showFormError(message) {
@@ -150,6 +255,7 @@ function showFormError(message) {
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
   formError.hidden = true;
+  clearInvalidFields();
   const query = queryFromForm();
   if (!validateClient(query)) return;
   submitButton.disabled = true;
@@ -157,20 +263,49 @@ form.addEventListener("submit", async (event) => {
   try {
     const result = await api("/api/checks", { method: "POST", body: JSON.stringify(query) });
     if (serial !== requestSerial) return;
-    activeCheckId = result.id;
-    lastPayload = "";
-    formPanel.hidden = true;
-    document.querySelector("#intro").hidden = true;
-    report.hidden = false;
-    render(result);
+    const url = new URL(window.location.href);
+    url.searchParams.set("report", result.id);
+    history.replaceState(null, "", url);
+    openReport(result);
     report.scrollIntoView({ behavior: "smooth", block: "start" });
-    schedulePoll();
   } catch (error) {
-    showFormError(error.message);
+    if (error.validation) {
+      showInvalidFields(error.validation.map(({ loc }) => {
+        const name = loc?.[1];
+        return name === "regions" ? regionControl : form.elements.namedItem(name);
+      }));
+    } else {
+      showFormError(error.message);
+    }
   } finally {
     submitButton.disabled = false;
   }
 });
+
+function openReport(result) {
+  activeCheckId = result.id;
+  lastPayload = "";
+  formPanel.hidden = true;
+  document.querySelector("#intro").hidden = true;
+  report.hidden = false;
+  render(result);
+  if (result.status === "running") schedulePoll();
+}
+
+async function loadLinkedReport() {
+  const id = new URLSearchParams(window.location.search).get("report");
+  if (!id) return;
+  const serial = ++requestSerial;
+  try {
+    const result = await api("/api/checks/" + encodeURIComponent(id));
+    if (serial === requestSerial) openReport(result);
+  } catch (error) {
+    if (serial !== requestSerial) return;
+    showFormError(error.status === 404
+      ? "Отчёт недоступен или срок его хранения истёк. Запустите новую проверку."
+      : error.message);
+  }
+}
 
 function schedulePoll() {
   clearTimeout(pollTimer);
@@ -183,6 +318,7 @@ function schedulePoll() {
       render(result);
       if (result.status === "running") schedulePoll();
     } catch (error) {
+      if (serial !== requestSerial) return;
       showFormError(error.message);
       report.prepend(element("div", "notice notice-neutral", error.message));
     }
@@ -205,7 +341,7 @@ function renderRisk(result) {
     ? "Проверка ещё выполняется"
     : result.status === "waiting_manual"
       ? "Нужно действие в окне Edge"
-      : result.risk.complete ? "Проверка завершена" : "Проверка неполна";
+      : result.risk.complete ? "Проверка завершена" : "Проверка неполная";
   const triggers = document.querySelector("#risk-triggers");
   triggers.replaceChildren(...result.risk.triggers.map((trigger) => element("li", "", trigger)));
 }
@@ -226,6 +362,8 @@ function renderSource(state) {
 
   if (state.status === "captcha_required" && state.captcha_image) {
     card.append(renderCaptcha(state));
+  } else if (state.source === "fssp" && ["error", "unavailable"].includes(state.status)) {
+    card.append(createCaptchaRetry());
   }
   if (state.status === "manual_required" && state.action_token) {
     card.append(renderManualBrowser(state));
@@ -249,6 +387,18 @@ function renderSource(state) {
   return card;
 }
 
+function createCaptchaRetry() {
+  const button = element("button", "secondary-button captcha-retry", "Запустить проверку заново");
+  button.type = "button";
+  button.dataset.action = "retry-fssp-captcha";
+  button.addEventListener("click", () => {
+    if (submitButton.disabled) return;
+    formPanel.hidden = false;
+    form.requestSubmit();
+  });
+  return button;
+}
+
 function renderCaptcha(state) {
   const box = element("div", "captcha-box");
   const image = document.createElement("img");
@@ -266,19 +416,10 @@ function renderCaptcha(state) {
   input.placeholder = "Код с картинки";
   const button = element("button", "primary-button", "Продолжить");
   button.type = "submit";
-  const retryButton = element("button", "secondary-button captcha-retry", "Повторить ввод");
-  retryButton.type = "button";
-  retryButton.dataset.action = "retry-fssp-captcha";
-  retryButton.setAttribute("aria-label", "Повторить ввод капчи ФССП");
+  const retryButton = createCaptchaRetry();
   const errorBox = element("p", "form-error", "");
   errorBox.hidden = true;
   errorBox.setAttribute("role", "alert");
-  retryButton.addEventListener("click", () => {
-    captchaForm.reset();
-    errorBox.hidden = true;
-    input.removeAttribute("aria-invalid");
-    input.focus();
-  });
   captchaForm.append(input, button, retryButton);
   captchaForm.addEventListener("submit", async (event) => {
     event.preventDefault();
@@ -293,7 +434,9 @@ function renderCaptcha(state) {
       render(result);
       schedulePoll();
     } catch (error) {
-      errorBox.textContent = error.message;
+      errorBox.textContent = error.status === 404
+        ? "Срок хранения отчёта истёк. Запустите проверку заново, чтобы получить новую капчу."
+        : error.message;
       errorBox.hidden = false;
       input.setAttribute("aria-invalid", "true");
     } finally {
@@ -374,13 +517,18 @@ function renderFindings(findings) {
   return wrap;
 }
 
-document.querySelector("#new-check").addEventListener("click", async () => {
+document.querySelector("#new-check").addEventListener("click", () => {
   ++requestSerial;
   clearTimeout(pollTimer);
-  const oldId = activeCheckId;
   activeCheckId = null;
-  if (oldId) await api(`/api/checks/${oldId}`, { method: "DELETE" }).catch(() => null);
+  const url = new URL(window.location.href);
+  url.searchParams.delete("report");
+  history.replaceState(null, "", url);
   form.reset();
+  clearInvalidFields();
+  regionSearch.value = "";
+  filterRegions();
+  document.querySelector("#region-picker").open = false;
   document.querySelectorAll('input[name="regions"]').forEach((box) => { box.checked = false; });
   document.querySelector("#region-summary").textContent = "Выберите регионы";
   formError.hidden = true;
@@ -391,3 +539,4 @@ document.querySelector("#new-check").addEventListener("click", async () => {
 });
 
 loadRegions();
+loadLinkedReport();

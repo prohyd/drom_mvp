@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Any
-from urllib.parse import parse_qsl, urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 import httpx
 from bs4 import BeautifulSoup, Tag
@@ -247,6 +247,10 @@ def parse_fssp_findings(html: str, query: SellerQuery) -> list[Finding]:
         subject = cell(subject_column)
         end_status = cell(end_column)
         case_match = CASE_PATTERN.search(proceeding)
+        case_number = case_match.group(0).upper() if case_match else None
+        case_url = MANUAL_URL
+        if case_number:
+            case_url = f"{MANUAL_URL}?{urlencode({'is[extended]': '1', 'is[variant]': '3', 'is[ip_number]': case_number})}"
         findings.append(
             Finding(
                 source=SourceName.FSSP,
@@ -255,9 +259,9 @@ def parse_fssp_findings(html: str, query: SellerQuery) -> list[Finding]:
                 date=_date_from(proceeding) or _date_from(cell(document_column)),
                 amount=_amount_from(subject),
                 status=end_status or "Дата окончания или прекращения не указана",
-                case_number=case_match.group(0).upper() if case_match else None,
+                case_number=case_number,
                 court_or_authority=cell(department_column) or "ФССП России",
-                url=MANUAL_URL,
+                url=case_url,
                 match_confidence=confidence,
                 raw_excerpt=f"Предмет исполнения: {subject}" if subject else None,
             )
@@ -287,15 +291,31 @@ class FsspAdapter(SourceAdapter):
         min_request_interval: float = 1.0,
         captcha_solver: ImageCaptchaSolver | None = None,
         client_factory: Callable[[], httpx.AsyncClient] | None = None,
+        proxy: str | None = None,
     ) -> None:
         contact = contact.strip()
         if not contact or len(contact) > 200 or "\r" in contact or "\n" in contact:
             raise ValueError("Для реального адаптера ФССП нужен контакт проекта без переводов строк")
+        proxy = proxy.strip() if proxy else None
+        if proxy:
+            if len(proxy) > 2048 or "\r" in proxy or "\n" in proxy:
+                raise ValueError("Некорректный адрес прокси ФССП")
+            parsed_proxy = urlsplit(proxy)
+            if (
+                parsed_proxy.scheme not in {"http", "https"}
+                or not parsed_proxy.hostname
+                or parsed_proxy.path not in {"", "/"}
+                or parsed_proxy.query
+                or parsed_proxy.fragment
+            ):
+                raise ValueError("SELLERCHECK_FSSP_PROXY должен быть HTTP(S)-URL без пути и параметров")
+            parsed_proxy.port  # Validate the port before the application starts.
         self.user_agent = f"SellerCheck/0.2 ({contact})"
         self.timeout = timeout
         self.session_ttl = session_ttl
         self.min_request_interval = min_request_interval
         self.captcha_solver = captcha_solver
+        self.proxy = proxy
         if captcha_solver:
             self.coverage = (
                 "Официальный банк данных исполнительных производств; выбранные регионы; "
@@ -312,6 +332,7 @@ class FsspAdapter(SourceAdapter):
         return httpx.AsyncClient(
             timeout=httpx.Timeout(self.timeout),
             follow_redirects=False,
+            proxy=self.proxy,
             headers={
                 "User-Agent": self.user_agent,
                 "Accept": "application/json, text/javascript",
@@ -508,6 +529,10 @@ class FsspAdapter(SourceAdapter):
                 raise FsspUnavailableError("ФССП ограничила частоту запросов; повторите позже")
             if response.status_code == 403:
                 raise FsspUnavailableError("ФССП ограничила автоматический доступ; используйте официальный сайт")
+            if response.status_code == 503:
+                if self.proxy:
+                    raise FsspUnavailableError("ФССП отклонила запрос через настроенный прокси (HTTP 503); проверьте прокси или используйте официальный сайт")
+                raise FsspUnavailableError("ФССП недоступна (HTTP 503): возможна блокировка IP сервера; настройте доверенный российский прокси или используйте официальный сайт")
             if response.status_code != 200:
                 raise FsspUnavailableError(f"ФССП недоступна (HTTP {response.status_code}); результат не получен")
             return response

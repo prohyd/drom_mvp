@@ -126,6 +126,10 @@ def test_full_manual_captcha_flow_and_result_parsing(query_payload: dict) -> Non
         assert finding.amount == 74_500
         assert finding.date == date(2024, 3, 15)
         assert finding.case_number == "12345/24/77/123-ИП"
+        finding_url = httpx.URL(finding.url)
+        assert finding_url.path == "/iss/ip"
+        assert finding_url.params["is[variant]"] == "3"
+        assert finding_url.params["is[ip_number]"] == finding.case_number
         assert finding.match_confidence is MatchConfidence.MEDIUM
         assert finding.court_or_authority == "Синтетический отдел судебных приставов"
         assert "74 500,50 руб." in finding.raw_excerpt
@@ -192,6 +196,33 @@ def test_start_retries_transient_503_once(query_payload: dict) -> None:
         result = await adapter.start(seller_query(query_payload))
         assert result.status is SourceStatus.NOT_FOUND
         assert calls == 2
+        await adapter.close()
+
+    asyncio.run(scenario())
+
+
+def test_proxy_is_configured_on_fssp_http_client() -> None:
+    from unittest.mock import patch
+
+    with patch("app.sources.fssp.httpx.AsyncClient") as client:
+        adapter = FsspAdapter("tests@example.invalid", proxy="http://user:password@proxy.example:8080")
+        adapter._create_client()
+        assert client.call_args.kwargs["proxy"] == "http://user:password@proxy.example:8080"
+
+
+@pytest.mark.parametrize("proxy", ["proxy.example:8080", "socks5://proxy.example:1080", "http://proxy.example/path"])
+def test_invalid_proxy_is_rejected(proxy: str) -> None:
+    with pytest.raises(ValueError):
+        FsspAdapter("tests@example.invalid", proxy=proxy)
+
+
+def test_persistent_503_explains_possible_hosting_ip_block(query_payload: dict) -> None:
+    async def scenario() -> None:
+        adapter, _ = make_adapter(lambda request: httpx.Response(503, text="blocked"))
+        result = await adapter.start(seller_query(query_payload))
+        assert result.status is SourceStatus.UNAVAILABLE
+        assert "блокировка IP сервера" in result.message
+        assert "российский прокси" in result.message
         await adapter.close()
 
     asyncio.run(scenario())

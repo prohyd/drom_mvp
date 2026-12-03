@@ -114,15 +114,17 @@ def create_app(demo_delay: float | None = None) -> FastAPI:
         raise ValueError("SELLERCHECK_FSSP_MODE должен быть demo или live")
     if fssp_mode == "live":
         contact = os.getenv("SELLERCHECK_FSSP_CONTACT", "")
+        fssp_proxy = os.getenv("SELLERCHECK_FSSP_PROXY", "").strip()
+        fssp_options = {"proxy": fssp_proxy} if fssp_proxy else {}
         captcha_provider = os.getenv("SELLERCHECK_FSSP_CAPTCHA_PROVIDER", "2captcha").strip().lower()
         if captcha_provider not in CAPTCHA_PROVIDERS:
             raise ValueError("SELLERCHECK_FSSP_CAPTCHA_PROVIDER должен быть 2captcha или rucaptcha")
         captcha_key = os.getenv("SELLERCHECK_FSSP_CAPTCHA_API_KEY", "")
         if captcha_key.strip():
             solver = ImageCaptchaSolver(captcha_key, provider=captcha_provider)
-            adapters[SourceName.FSSP] = FsspAdapter(contact, captcha_solver=solver)
+            adapters[SourceName.FSSP] = FsspAdapter(contact, captcha_solver=solver, **fssp_options)
         else:
-            adapters[SourceName.FSSP] = FsspAdapter(contact)
+            adapters[SourceName.FSSP] = FsspAdapter(contact, **fssp_options)
 
     sudrf_mode = os.getenv("SELLERCHECK_SUDRF_MODE", "demo").strip().lower()
     if sudrf_mode not in {"demo", "live", "moscow"}:

@@ -79,7 +79,7 @@ npm run dev -- --host 127.0.0.1 --port 8000
 
 Страница доступна по адресу `http://localhost:8000`.
 
-Доступные параметры: `SELLERCHECK_DEMO_DELAY`, `SELLERCHECK_FEDRESURS_MODE`, `SELLERCHECK_FEDRESURS_BROWSER_CHANNEL`, `SELLERCHECK_FEDRESURS_COOKIE`, `SELLERCHECK_FEDRESURS_REST_LOGIN`, `SELLERCHECK_FEDRESURS_REST_PASSWORD`, `SELLERCHECK_FSSP_MODE`, `SELLERCHECK_FSSP_CONTACT`, `SELLERCHECK_FSSP_CAPTCHA_PROVIDER`, `SELLERCHECK_FSSP_CAPTCHA_API_KEY`, `SELLERCHECK_SUDRF_MODE`, `SELLERCHECK_SUDRF_CONTACT`.
+Доступные параметры: `SELLERCHECK_DEMO_DELAY`, `SELLERCHECK_FEDRESURS_MODE`, `SELLERCHECK_FEDRESURS_BROWSER_CHANNEL`, `SELLERCHECK_FEDRESURS_COOKIE`, `SELLERCHECK_FEDRESURS_REST_LOGIN`, `SELLERCHECK_FEDRESURS_REST_PASSWORD`, `SELLERCHECK_FSSP_MODE`, `SELLERCHECK_FSSP_CONTACT`, `SELLERCHECK_FSSP_PROXY`, `SELLERCHECK_FSSP_CAPTCHA_PROVIDER`, `SELLERCHECK_FSSP_CAPTCHA_API_KEY`, `SELLERCHECK_SUDRF_MODE`, `SELLERCHECK_SUDRF_CONTACT`.
 
 ### REST API Федресурса для VPS
 
@@ -131,7 +131,7 @@ Cookie применяется только к `bankrot.fedresurs.ru`, не по�
 - `SELLERCHECK_FSSP_MODE=live`;
 - `SELLERCHECK_FSSP_CONTACT` — контакт проекта для идентифицирующего `User-Agent`, без переводов строк.
 
-Обе настройки находятся в `.env`. После их изменения перезапустите `npm run dev`.
+Обе настройки находятся в `.env`. После их изменения перезапустите `npm run dev`. Если официальный поиск отвечает HTTP 503 с адреса зарубежного хостинга, дополнительно задайте `SELLERCHECK_FSSP_PROXY=http://логин:пароль@адрес_прокси:порт` для доверенного российского HTTP(S)-прокси. Настройка влияет только на ФССП; не используйте публичные бесплатные прокси для персональных данных.
 
 В этом режиме введённые ФИО, дата рождения и выбранные регионы передаются на официальный сайт ФССП. По умолчанию капча показывается пользователю и вводится вручную. Для автоматического распознавания задайте `SELLERCHECK_FSSP_CAPTCHA_API_KEY`; изображение будет передано выбранному сервису, а полученный код автоматически отправлен в ФССП. Параметр `SELLERCHECK_FSSP_CAPTCHA_PROVIDER` принимает `2captcha` (по умолчанию) или `rucaptcha`. Если ключ не задан либо сервис вернул ошибку, остаётся ручной ввод. Капча появляется только после успешного ответа сервера ФССП: при `ConnectTimeout` или другой сетевой ошибке приложение показывает недоступность и не создаёт пустой результат. Для возврата к демо задайте `SELLERCHECK_FSSP_MODE=demo` или удалите переменную.
 

@@ -23,7 +23,13 @@ from app.models import (
 from app.sources.base import SourceAdapter
 
 MANUAL_URL = "https://mos-gorsud.ru/mgs/services/cases/first-civil"
+ORIGIN = "https://mos-gorsud.ru"
 ALLOWED_HOST = "mos-gorsud.ru"
+CASE_DETAILS_PATH = re.compile(
+    r"^/mgs/services/cases/first-civil/details/"
+    r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/?$",
+    re.IGNORECASE,
+)
 REPUTATION_SEARCH_URL = "https://reputation.su/search"
 REPUTATION_ORIGIN = "https://reputation.su"
 REPUTATION_ALLOWED_HOST = "reputation.su"
@@ -152,6 +158,10 @@ def parse_sudrf_findings(html: str, query: SellerQuery) -> list[Finding]:
         if not _participant_matches(parties, query):
             continue
         category = cell(category_column)
+        detail_link = cells[case_column].find("a", class_="detailsLink")
+        href = detail_link.get("href") if isinstance(detail_link, Tag) else None
+        if not isinstance(href, str) or CASE_DETAILS_PATH.fullmatch(href) is None:
+            raise SudrfParseError("Строка московского портала не содержит подтверждённой ссылки на конкретное дело")
         excerpt = f"Стороны: {parties}"
         if category:
             excerpt += f"; категория: {category}"
@@ -164,7 +174,7 @@ def parse_sudrf_findings(html: str, query: SellerQuery) -> list[Finding]:
                 status=cell(state_column) or cell(stage_column) or "Состояние дела не указано",
                 case_number=cell(case_column) or None,
                 court_or_authority="Суды общей юрисдикции города Москвы",
-                url=MANUAL_URL,
+                url=ORIGIN + href,
                 match_confidence=MatchConfidence.LOW,
                 raw_excerpt=excerpt[:1000],
             )
@@ -213,9 +223,9 @@ def parse_reputation_findings(html: str, query: SellerQuery) -> list[Finding]:
         if matched_participant is None:
             continue
 
-        detail_link = card.find("a", href=re.compile(r"^/sudrf/"))
+        detail_link = card.find("a", href=re.compile(r"^/sudrf/\d+/?$"))
         href = detail_link.get("href") if isinstance(detail_link, Tag) else None
-        if not isinstance(href, str) or re.fullmatch(r"/sudrf/\d+", href) is None:
+        if not isinstance(href, str) or re.fullmatch(r"/sudrf/\d+/?", href) is None:
             raise SudrfParseError("Карточка агрегатора содержит неподтверждённую ссылку на дело")
 
         def first_value(label: str) -> str:

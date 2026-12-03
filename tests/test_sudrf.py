@@ -35,7 +35,7 @@ RESULTS_HTML = """
     <th>Категория дела</th><th>Дата и время судебного заседания</th><th>Стадия</th>
   </tr>
   <tr>
-    <td>2-1234/2026</td><td>Иванов И.И. — Петров П.П.</td><td>Рассматривается</td>
+    <td><a class="detailsLink" href="/mgs/services/cases/first-civil/details/e493a301-e740-11f1-b44f-7171ac021240">2-1234/2026</a></td><td>Иванов И.И. — Петров П.П.</td><td>Рассматривается</td>
     <td>Защита прав потребителей</td><td>15.12.2026 10:30</td><td>Первая инстанция</td>
   </tr>
 </table>
@@ -138,7 +138,7 @@ def test_positive_table_returns_low_confidence_finding(query_payload: dict) -> N
         assert finding.date == date(2026, 12, 15)
         assert finding.status == "Рассматривается"
         assert finding.match_confidence is MatchConfidence.LOW
-        assert finding.url == MANUAL_URL
+        assert finding.url == "https://mos-gorsud.ru/mgs/services/cases/first-civil/details/e493a301-e740-11f1-b44f-7171ac021240"
         assert "Защита прав потребителей" in finding.raw_excerpt
         assert clients[0].is_closed
 
@@ -172,6 +172,16 @@ def test_reputation_positive_card_returns_all_fields(query_payload: dict) -> Non
         assert clients[0].is_closed
 
     asyncio.run(scenario())
+
+
+def test_reputation_card_uses_case_link_instead_of_participant_link(query_payload: dict) -> None:
+    html = REPUTATION_RESULTS_HTML.replace(
+        '<a href="/sudrf/411975466">',
+        '<a href="/sudrf/participant?fullname=Иванов&amp;region=50">Участник</a>\n    <a href="/sudrf/411975466">',
+    )
+    findings = parse_reputation_findings(html, seller_query(query_payload))
+    assert len(findings) == 1
+    assert findings[0].url == "https://reputation.su/sudrf/411975466"
 
 
 def test_reputation_region_search_uses_full_name_without_moscow_request(query_payload: dict) -> None:

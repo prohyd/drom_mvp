@@ -50,14 +50,19 @@
         <div class="form-grid two-columns">
           <label class="field">
             <span>Дата рождения *</span>
-            <input name="birth_date" inputmode="numeric" autocomplete="off" required pattern="\d{2}\.\d{2}\.\d{4}" placeholder="ДД.ММ.ГГГГ">
+            <input name="birth_date" inputmode="numeric" autocomplete="off" required minlength="10" maxlength="10" pattern="\d{2}\.\d{2}\.\d{4}" placeholder="ДД.ММ.ГГГГ" title="Формат: ДД.ММ.ГГГГ">
           </label>
           <div class="field">
             <span id="regions-label">Регионы поиска *</span>
             <details class="region-picker" id="region-picker">
               <summary aria-labelledby="regions-label"><span id="region-summary">Выберите регионы</span><span aria-hidden="true">⌄</span></summary>
-              <div class="region-options" id="region-options" role="group" aria-labelledby="regions-label">
-                <span class="muted">Загружаем список…</span>
+              <div class="region-menu">
+                <label class="visually-hidden" for="region-search">Найти регион по названию или коду</label>
+                <input id="region-search" type="search" autocomplete="off" spellcheck="false" placeholder="Название или код региона" aria-controls="region-options">
+                <div class="region-options" id="region-options" role="group" aria-labelledby="regions-label">
+                  <span class="muted">Загружаем список…</span>
+                </div>
+                <p class="muted region-empty" id="region-empty" role="status" hidden>Регион не найден</p>
               </div>
             </details>
           </div>
