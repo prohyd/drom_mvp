@@ -18,7 +18,7 @@ $Files = @(
     "docker-compose.prod.yml",
     "Caddyfile",
     "deploy.env.example",
-    "README.md"
+    "docs/README.md"
 )
 
 Push-Location $Root

@@ -1,14 +1,17 @@
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    SELLERCHECK_FEEDBACK_DB_PATH=/data/feedback.sqlite3
 
 WORKDIR /app
 COPY requirements.txt ./
 RUN pip install --no-cache-dir --disable-pip-version-check -r requirements.txt
 
 COPY app ./app
-RUN groupadd --system sellercheck && useradd --system --gid sellercheck sellercheck
+RUN groupadd --gid 10001 sellercheck \
+    && useradd --uid 10001 --gid sellercheck --no-create-home --shell /usr/sbin/nologin sellercheck \
+    && install -d -m 700 -o sellercheck -g sellercheck /data
 USER sellercheck
 
 EXPOSE 8000

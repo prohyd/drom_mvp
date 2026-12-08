@@ -80,6 +80,7 @@ class MockSudrfAdapter(MockAdapter):
             source=self.name,
             kind=FindingKind.COURT_CASE_GENERAL,
             title="Демо: имущественный спор с участием похожего человека",
+            category="Имущественный спор",
             date=date(2026, 10, 15),
             status="Требует ручной проверки",
             case_number="ДЕМО-002",

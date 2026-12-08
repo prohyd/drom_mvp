@@ -182,18 +182,19 @@ def _date_from(value: str):
         return None
 
 
-def _amount_from(value: str) -> int | None:
-    match = AMOUNT_PATTERN.search(value)
-    if not match:
-        return None
+def _amount_from(match: re.Match[str]) -> Decimal | None:
     try:
-        # The shared MVP model stores whole roubles; the source excerpt retains the exact text.
-        return int(Decimal(match.group(1).replace(" ", "").replace("\u00a0", "").replace(",", ".")))
+        return Decimal(match.group(1).replace(" ", "").replace("\u00a0", "").replace(",", "."))
     except (InvalidOperation, ValueError):
         return None
 
 
 def parse_fssp_findings(html: str, query: SellerQuery) -> list[Finding]:
+    findings, _ = _parse_fssp_rows(html, query)
+    return findings
+
+
+def _parse_fssp_rows(html: str, query: SellerQuery) -> tuple[list[Finding], bool]:
     soup = BeautifulSoup(html, "html.parser")
     result_table: Tag | None = None
     headers: list[str] = []
@@ -224,10 +225,12 @@ def parse_fssp_findings(html: str, query: SellerQuery) -> list[Finding]:
     expected_birth_date = query.birth_date.strftime("%d.%m.%Y")
     findings: list[Finding] = []
     data_rows = 0
+    unparsed = 0
 
     for row in result_table.find_all("tr")[1:]:
         cells = row.find_all("td", recursive=False)
         if len(cells) <= max(debtor_column, proceeding_column):
+            unparsed += bool(cells)
             continue
         data_rows += 1
 
@@ -236,10 +239,12 @@ def parse_fssp_findings(html: str, query: SellerQuery) -> list[Finding]:
 
         debtor = cell(debtor_column)
         normalized_debtor = _normalized(debtor)
-        if not all(name in normalized_debtor for name in expected_names):
-            continue
         debtor_dates = DATE_PATTERN.findall(debtor)
         if debtor_dates and expected_birth_date not in debtor_dates:
+            continue
+        expected_full_name = " ".join(expected_names)
+        if not re.search(rf"(?<!\w){re.escape(expected_full_name)}(?!\w)", normalized_debtor):
+            unparsed += 1
             continue
         confidence = MatchConfidence.MEDIUM if expected_birth_date in debtor_dates else MatchConfidence.LOW
 
@@ -248,30 +253,54 @@ def parse_fssp_findings(html: str, query: SellerQuery) -> list[Finding]:
         end_status = cell(end_column)
         case_match = CASE_PATTERN.search(proceeding)
         case_number = case_match.group(0).upper() if case_match else None
+        if not proceeding:
+            unparsed += 1
+            continue
+        if case_number is None:
+            unparsed += 1
         case_url = MANUAL_URL
         if case_number:
             case_url = f"{MANUAL_URL}?{urlencode({'is[extended]': '1', 'is[variant]': '3', 'is[ip_number]': case_number})}"
+        amount_match = AMOUNT_PATTERN.search(subject)
+        exact_amount = _amount_from(amount_match) if amount_match else None
+        end_date = _date_from(end_status)
+        debt_paid = None
+        subject_normalized = _normalized(subject)
+        if exact_amount is not None and exact_amount > 0 and re.search(
+            r"\b(?:остаток задолженности|остаток долга|непогашенная задолженность|текущая задолженность)\b",
+            subject_normalized,
+        ):
+            debt_paid = False
+        elif exact_amount in {None, 0} and re.search(
+            r"\b(?:долг|задолженность) (?:полностью )?погашен[а]?\b", subject_normalized
+        ):
+            debt_paid = True
         findings.append(
             Finding(
                 source=SourceName.FSSP,
                 kind=FindingKind.ENFORCEMENT_PROCEEDING,
                 title="Найдено исполнительное производство, похожее на данные продавца",
                 date=_date_from(proceeding) or _date_from(cell(document_column)),
-                amount=_amount_from(subject),
+                amount=int(exact_amount) if exact_amount is not None else None,
+                amount_text=amount_match.group(0) if amount_match else None,
                 status=end_status or "Дата окончания или прекращения не указана",
+                enforcement_ended=True if end_date else None,
+                debt_paid=debt_paid,
                 case_number=case_number,
                 court_or_authority=cell(department_column) or "ФССП России",
                 url=case_url,
                 match_confidence=confidence,
+                match_basis="Совпали ФИО и дата рождения" if confidence is MatchConfidence.MEDIUM else "Совпадение по имени",
+                origin="ФССП России",
                 raw_excerpt=f"Предмет исполнения: {subject}" if subject else None,
             )
         )
 
-    if data_rows and not findings:
+    if unparsed and not findings:
         raise FsspParseError("Не удалось безопасно сопоставить строки результата с входными данными")
     if not data_rows:
         raise FsspParseError("Таблица ФССП не содержит распознанных строк")
-    return findings
+    return findings, bool(unparsed)
 
 
 class FsspAdapter(SourceAdapter):
@@ -478,11 +507,17 @@ class FsspAdapter(SourceAdapter):
                 SourceStatus.NOT_FOUND,
                 "ФССП сообщила об отсутствии записей по указанным данным и регионам",
             )
-        findings = parse_fssp_findings(html, query)
+        findings, incomplete = _parse_fssp_rows(html, query)
+        if not findings:
+            return self._state(SourceStatus.NOT_FOUND, "Найденные ФССП записи относятся к другим людям")
+        message = f"Получено записей: {len(findings)}. Совпадение требует ручной проверки"
+        if incomplete:
+            message += ". Часть строк не удалось разобрать"
         return self._state(
             SourceStatus.OK,
-            f"Получено записей: {len(findings)}. Совпадение требует ручной проверки",
+            message,
             findings=findings,
+            incomplete=incomplete,
         )
 
     def _captcha_state(self, token: str, image: str, message: str) -> SourceState:

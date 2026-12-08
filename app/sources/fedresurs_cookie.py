@@ -16,7 +16,7 @@ from app.sources.fedresurs import (
     SEARCH_PATH,
     FedresursParseError,
     parse_fedresurs_cookie,
-    parse_fedresurs_payload,
+    parse_fedresurs_search,
 )
 
 SEARCH_URL = f"https://{ALLOWED_HOST}{SEARCH_PATH}"
@@ -30,8 +30,9 @@ class FedresursCookieError(RuntimeError):
 class FedresursCookieAdapter(SourceAdapter):
     name = SourceName.FEDRESURS
     manual_url = MANUAL_URL
-    coverage = "Поиск ЕФРСБ по сессионной cookie без браузера; текущая страница до 15 записей"
+    coverage = "Текущая страница результатов ЕФРСБ, до 15 записей."
     demo = False
+    partial_coverage = True
     start_timeout = 30.0
 
     def __init__(
@@ -78,13 +79,14 @@ class FedresursCookieAdapter(SourceAdapter):
             manual_url=self.manual_url,
             coverage=self.coverage,
             demo=False,
+            partial_coverage=self.partial_coverage,
             **kwargs,
         )
 
     async def start(self, query: SellerQuery) -> SourceState:
         try:
             payload = await self._search(query)
-            total, findings = parse_fedresurs_payload(payload, query)
+            total, findings, incomplete = parse_fedresurs_search(payload, query)
         except asyncio.CancelledError:
             raise
         except (httpx.TimeoutException, httpx.TransportError):
@@ -94,12 +96,12 @@ class FedresursCookieAdapter(SourceAdapter):
             if reason == "http_401":
                 return self._state(
                     SourceStatus.UNAVAILABLE,
-                    "Сессия Федресурса недействительна (HTTP 401); обновите cookie или используйте браузерный режим",
+                    "Сессия Федресурса недействительна (HTTP 401). Проверьте сведения на официальном сайте.",
                 )
             if reason == "http_403":
                 return self._state(
                     SourceStatus.UNAVAILABLE,
-                    "Федресурс отклонил прямой запрос (HTTP 403); обновите cookie или используйте браузерный режим; обход защиты не выполняется",
+                    "Федресурс отклонил запрос (HTTP 403). Проверьте сведения на официальном сайте.",
                 )
             if reason == "http_429":
                 return self._state(SourceStatus.UNAVAILABLE, "Федресурс ограничил частоту запросов; повторите позже")
@@ -120,11 +122,12 @@ class FedresursCookieAdapter(SourceAdapter):
             return self._state(SourceStatus.ERROR, "Не удалось безопасно сопоставить ответ ЕФРСБ с введёнными данными")
 
         if total == 0:
-            return self._state(SourceStatus.NOT_FOUND, "ЕФРСБ сообщила об отсутствии записей по прямому запросу с cookie")
+            return self._state(SourceStatus.NOT_FOUND, "По введённым данным ЕФРСБ не нашла записей.")
         return self._state(
             SourceStatus.OK,
             f"ЕФРСБ сообщила о записях: {total}; безопасно сопоставлено на текущей странице: {len(findings)}",
             findings=findings,
+            incomplete=incomplete,
         )
 
     async def _search(self, query: SellerQuery) -> dict[str, Any]:

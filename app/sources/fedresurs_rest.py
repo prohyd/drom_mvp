@@ -7,9 +7,10 @@ from typing import Any
 
 import httpx
 
-from app.models import SellerQuery, SourceName, SourceState, SourceStatus, utcnow
+from app.models import BankruptcyStatus, Finding, SellerQuery, SourceName, SourceState, SourceStatus, utcnow
 from app.sources.base import SourceAdapter
-from app.sources.fedresurs import MANUAL_URL, MAX_RESPONSE_BYTES, FedresursParseError, parse_fedresurs_payload
+from app.sources.fedresurs import GUID_PATTERN, MANUAL_URL, MAX_RESPONSE_BYTES, FedresursParseError, parse_fedresurs_search
+from app.sources.fedresurs_procedure import FedresursEvidenceError, establish_procedures
 
 REST_ENVIRONMENTS = {
     "demo": "https://bank-publications-demo.fedresurs.ru",
@@ -31,8 +32,9 @@ class FedresursAuthError(FedresursRestError):
 class FedresursRestAdapter(SourceAdapter):
     name = SourceName.FEDRESURS
     manual_url = MANUAL_URL
-    coverage = "Официальный REST API ЕФРСБ; поиск должников; до 100 записей без обхода пагинации"
+    coverage = "REST API ЕФРСБ; поиск должников и публикаций; до 100 записей на поиск"
     demo = False
+    partial_coverage = True
     start_timeout = 45.0
 
     def __init__(
@@ -50,6 +52,7 @@ class FedresursRestAdapter(SourceAdapter):
             raise ValueError("Для REST API Федресурса нужны логин и пароль")
         self.login = login.strip()
         self.password = password
+        self.demo = environment == "demo"
         self.base_url = REST_ENVIRONMENTS[environment]
         self.timeout = timeout
         self._client_factory = client_factory or self._create_client
@@ -80,14 +83,16 @@ class FedresursRestAdapter(SourceAdapter):
             finished_at=utcnow(),
             manual_url=self.manual_url,
             coverage=self.coverage,
-            demo=False,
+            demo=self.demo,
+            partial_coverage=self.partial_coverage,
             **kwargs,
         )
 
     async def start(self, query: SellerQuery) -> SourceState:
+        deadline = asyncio.get_running_loop().time() + self.start_timeout - 1
         try:
             payload = await self._search(query)
-            total, findings = parse_fedresurs_payload(payload, query)
+            total, candidates, incomplete = parse_fedresurs_search(payload, query)
         except asyncio.CancelledError:
             raise
         except FedresursAuthError:
@@ -108,11 +113,68 @@ class FedresursRestAdapter(SourceAdapter):
 
         if total == 0:
             return self._state(SourceStatus.NOT_FOUND, "Официальный REST API ЕФРСБ сообщил об отсутствии записей")
+
+        # A truncated by-name search can still return a valid card, but it does not
+        # establish the status of an omitted debtor or an unrecognised search row.
+        incomplete |= len(payload["pageData"]) < total
+        findings: list[Finding] = []
+        if self.demo:
+            findings = candidates
+        else:
+            for candidate in candidates:
+                try:
+                    async with asyncio.timeout_at(deadline):
+                        findings.extend(await self._procedures(candidate))
+                except (FedresursRestError, FedresursEvidenceError, httpx.TransportError, TimeoutError):
+                    incomplete = True
+                    findings.append(candidate.model_copy(update={
+                        "status": "Статус процедуры неизвестен: публикации ЕФРСБ получены не полностью или не распознаны",
+                        "bankruptcy_status": BankruptcyStatus.UNKNOWN,
+                    }))
+        message = f"ЕФРСБ сообщила о записях: {total}; сопоставлено карточек: {len(candidates)}"
+        if incomplete:
+            message += ". Получить или разобрать удалось только часть данных"
         return self._state(
             SourceStatus.OK,
-            f"ЕФРСБ сообщила о записях: {total}; безопасно сопоставлено: {len(findings)}",
+            message,
             findings=findings,
+            incomplete=incomplete,
         )
+
+    async def _procedures(self, candidate: Finding) -> list[Finding]:
+        guid = candidate.url.rsplit("/", 1)[-1]
+        if not GUID_PATTERN.fullmatch(guid):
+            raise FedresursEvidenceError("missing_debtor_guid")
+        # Only production results reach this point. A card-level label cannot
+        # carry an active or closed verdict without its underlying documents.
+        baseline = candidate.model_copy(update={
+            "status": "По публикациям ЕФРСБ статус процедуры не установлен",
+            "bankruptcy_status": BankruptcyStatus.UNKNOWN,
+        })
+        messages = await self._publications("/v1/messages", guid)
+        reports = await self._publications("/v1/reports", guid)
+        return establish_procedures(guid, baseline, messages, reports)
+
+    async def _publications(self, path: str, debtor_guid: str) -> list[dict[str, Any]]:
+        response = await self._authorized_get(path, {
+            "bankruptGUID": debtor_guid,
+            "includeContent": "true",
+            "limit": SEARCH_LIMIT,
+            "offset": 0,
+        })
+        payload = self._payload(response)
+        if not isinstance(payload, dict):
+            raise FedresursEvidenceError("unexpected_publications")
+        total, data = payload.get("total"), payload.get("pageData")
+        if (
+            type(total) is not int
+            or not isinstance(data, list)
+            or total != len(data)
+            or total > SEARCH_LIMIT
+            or any(not isinstance(row, dict) for row in data)
+        ):
+            raise FedresursEvidenceError("incomplete_publications")
+        return data
 
     async def _search(self, query: SellerQuery) -> dict[str, Any]:
         params: dict[str, str | int] = {
@@ -126,18 +188,18 @@ class FedresursRestAdapter(SourceAdapter):
             params["name"] = " ".join(filter(None, [query.last_name, query.first_name, query.patronymic]))
             params["birthdate"] = query.birth_date.isoformat()
 
-        response = await self._authorized_get(params)
+        response = await self._authorized_get("/v1/bankrupts", params)
         payload = self._payload(response)
         if not isinstance(payload, dict):
             raise FedresursRestError("unexpected_payload")
         return payload
 
-    async def _authorized_get(self, params: dict[str, str | int]) -> httpx.Response:
+    async def _authorized_get(self, path: str, params: dict[str, str | int]) -> httpx.Response:
         token = await self._get_token()
-        response = await self._send("GET", "/v1/bankrupts", params=params, token=token)
+        response = await self._send("GET", path, params=params, token=token)
         if response.status_code == 401:
             token = await self._get_token(force=True)
-            response = await self._send("GET", "/v1/bankrupts", params=params, token=token)
+            response = await self._send("GET", path, params=params, token=token)
         if response.status_code == 401:
             raise FedresursAuthError("unauthorized")
         self._raise_for_status(response)

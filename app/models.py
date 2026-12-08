@@ -58,6 +58,21 @@ class RiskLevel(StrEnum):
     RED = "red"
 
 
+class Recommendation(StrEnum):
+    AVOID = "avoid"
+    DEMO = "demo"
+    PENDING = "pending"
+    INSUFFICIENT = "insufficient"
+    CLARIFY = "clarify"
+    PROCEED = "proceed"
+
+
+class BankruptcyStatus(StrEnum):
+    ACTIVE = "active"
+    CLOSED = "closed"
+    UNKNOWN = "unknown"
+
+
 class CheckStatus(StrEnum):
     RUNNING = "running"
     WAITING_CAPTCHA = "waiting_captcha"
@@ -76,7 +91,7 @@ class SellerQuery(BaseModel):
     inn: str | None = None
     vehicle_id: str | None = None
     city: str | None = None
-    consent: bool
+    consent: bool | None = None
 
     @field_validator("last_name", "first_name", mode="before")
     @classmethod
@@ -115,7 +130,7 @@ class SellerQuery(BaseModel):
 
     @model_validator(mode="after")
     def validate_consent(self) -> SellerQuery:
-        if self.consent is not True:
+        if self.consent is False:
             raise ValueError("Подтвердите цель проверки и понимание ограничений")
         return self
 
@@ -132,6 +147,23 @@ class Finding(BaseModel):
     url: str
     match_confidence: MatchConfidence
     raw_excerpt: str | None = None
+    match_basis: str | None = None
+    bankruptcy_status: BankruptcyStatus = BankruptcyStatus.UNKNOWN
+    bankruptcy_status_verified: bool = False
+    enforcement_ended: bool | None = None
+    debt_paid: bool | None = None
+    amount_text: str | None = None
+    court_role: str | None = None
+    participant_group: str | None = None
+    category: str | None = None
+    stage: str | None = None
+    origin: str | None = None
+    court_hearing: str | None = None
+    court_first_decision: str | None = None
+    court_appeal_decision: str | None = None
+    court_date_label: str | None = None
+    court_subject: str | None = None
+    court_outcome: str | None = None
 
 
 class SourceState(BaseModel):
@@ -140,6 +172,7 @@ class SourceState(BaseModel):
     message: str
     demo: bool = True
     partial_coverage: bool = False
+    incomplete: bool = False
     started_at: datetime = Field(default_factory=utcnow)
     finished_at: datetime | None = None
     findings: list[Finding] = Field(default_factory=list)
@@ -150,11 +183,20 @@ class SourceState(BaseModel):
     coverage: str
 
 
+class RecommendationBasis(BaseModel):
+    source: SourceName
+    finding_index: int = Field(ge=0)
+
+
 class RiskSummary(BaseModel):
     level: RiskLevel
     label: str
     triggers: list[str]
     complete: bool
+    recommendation: Recommendation = Recommendation.INSUFFICIENT
+    reason: str = "Сведения по продавцу пока недоступны."
+    basis: RecommendationBasis | None = None
+    incomplete_reason: str | None = None
 
 
 class CheckResult(BaseModel):

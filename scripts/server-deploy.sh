@@ -41,7 +41,11 @@ fi
 export DOMAIN_SCHEME
 
 docker compose -f docker-compose.prod.yml config --quiet
-docker compose -f docker-compose.prod.yml up -d --build
+if ! docker compose -f docker-compose.prod.yml up -d --build --wait --wait-timeout 90; then
+  docker compose -f docker-compose.prod.yml ps -a >&2
+  echo "Сервисы не запустились или не прошли проверку. Посмотрите логи: docker compose -f docker-compose.prod.yml logs --tail=100" >&2
+  exit 1
+fi
 docker compose -f docker-compose.prod.yml ps
 
 echo "SellerCheck запущен и будет доступен по адресу $DOMAIN_SCHEME://$DOMAIN"

@@ -6,7 +6,7 @@ import secrets
 import time
 from uuid import uuid4
 
-from app.core.risk import evaluate_risk, overall_status
+from app.core.risk import evaluate_risk
 from app.core.session_store import SessionStore
 from app.models import (
     BrowserAction,
@@ -68,7 +68,7 @@ class CheckService:
             raise
         except Exception:
             state = self._error_state(adapter, SourceStatus.ERROR, "Не удалось обработать ответ источника")
-        await self._save_state(check_id, state)
+        await self.store.update_source(check_id, state)
         logger.info("source=%s status=%s duration_ms=%d", adapter.name.value, state.status.value, int((time.monotonic() - started) * 1000))
 
     async def submit_captcha(self, check_id: str, source: SourceName, answer: CaptchaAnswer) -> CheckResult | None:
@@ -85,7 +85,7 @@ class CheckService:
         # Сохраняем токен, чтобы удаление во время запроса очистило сессию источника.
         pending.captcha_token = state.captcha_token
         pending.captcha_image = state.captcha_image
-        await self._save_state(check_id, pending)
+        await self.store.update_source(check_id, pending)
         self._track(check_id, self._run_captcha(check_id, source, answer.token, answer.answer))
         return await self.store.get(check_id)
 
@@ -100,7 +100,7 @@ class CheckService:
             raise
         except Exception:
             state = self._error_state(adapter, SourceStatus.ERROR, "Не удалось продолжить проверку после капчи")
-        await self._save_state(check_id, state)
+        await self.store.update_source(check_id, state)
         logger.info("source=%s captcha_status=%s duration_ms=%d", source.value, state.status.value, int((time.monotonic() - started) * 1000))
 
     async def collect_manual(self, check_id: str, source: SourceName, action: BrowserAction) -> CheckResult | None:
@@ -116,7 +116,7 @@ class CheckService:
         pending.message = "Считываем ответ, полученный официальным сайтом в открытом окне"
         # Сохраняем токен, чтобы удаление во время чтения закрыло браузерный контекст.
         pending.action_token = state.action_token
-        await self._save_state(check_id, pending)
+        await self.store.update_source(check_id, pending)
         self._track(check_id, self._run_manual(check_id, source, action.token))
         return await self.store.get(check_id)
 
@@ -131,21 +131,8 @@ class CheckService:
             raise
         except Exception:
             state = self._error_state(adapter, SourceStatus.ERROR, "Не удалось обработать результат браузерного поиска")
-        await self._save_state(check_id, state)
+        await self.store.update_source(check_id, state)
         logger.info("source=%s manual_status=%s duration_ms=%d", source.value, state.status.value, int((time.monotonic() - started) * 1000))
-
-    async def _save_state(self, check_id: str, state: SourceState) -> None:
-        current = await self.store.get(check_id)
-        if current is None:
-            return
-        current.sources[state.source] = state
-        await self.store.update_source(
-            check_id,
-            state.source,
-            state,
-            evaluate_risk(current.sources.values()),
-            overall_status(current.sources.values()),
-        )
 
     @staticmethod
     def _error_state(adapter: SourceAdapter, status: SourceStatus, message: str) -> SourceState:

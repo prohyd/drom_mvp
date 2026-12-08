@@ -6,9 +6,17 @@ services:
       - "8000:8000"
     environment:
       SELLERCHECK_DEMO_DELAY: "0.35"
+      SELLERCHECK_FEEDBACK_DB_PATH: ${SELLERCHECK_FEEDBACK_DB_PATH:-/data/feedback.sqlite3}
+      SELLERCHECK_FEEDBACK_ADMIN_USERNAME: ${SELLERCHECK_FEEDBACK_ADMIN_USERNAME:-}
+      SELLERCHECK_FEEDBACK_ADMIN_PASSWORD: ${SELLERCHECK_FEEDBACK_ADMIN_PASSWORD:-}
+    volumes:
+      - feedback_data:/data
     read_only: true
     tmpfs:
       - /tmp
     security_opt:
       - no-new-privileges:true
     restart: unless-stopped
+
+volumes:
+  feedback_data:

@@ -10,3 +10,5 @@ tests
 *.pyc
 *.tar.gz
 .env
+docs/
+local/

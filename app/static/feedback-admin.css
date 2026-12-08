@@ -1,0 +1,26 @@
+:root {
+  color-scheme: light;
+  font-family: system-ui, sans-serif;
+  background: #f4f6f8;
+  color: #152438;
+}
+
+body { margin: 0; line-height: 1.55; }
+main { max-width: 1060px; margin: 2rem auto; padding: 0 1rem; }
+h1 { margin: 0 0 1.25rem; font-size: clamp(1.75rem, 5vw, 2.5rem); }
+
+.feedback-table {
+  overflow: auto;
+  background: #fff;
+  border: 1px solid #dce3eb;
+  border-radius: .75rem;
+}
+
+table { width: 100%; min-width: 37rem; border-collapse: collapse; }
+th, td { padding: .8rem 1rem; border-bottom: 1px solid #dce3eb; text-align: left; vertical-align: top; }
+th { background: #e4f2ed; }
+tr:last-child td { border-bottom: 0; }
+time { white-space: nowrap; }
+.comment { width: 45%; white-space: pre-wrap; overflow-wrap: anywhere; }
+nav { display: flex; flex-wrap: wrap; gap: .75rem 1.25rem; margin-top: 1rem; }
+a { color: #105342; text-underline-offset: .15em; }

@@ -6,6 +6,10 @@ services:
     stop_grace_period: 30s
     env_file:
       - .env
+    environment:
+      SELLERCHECK_FEEDBACK_ADMIN_REQUIRE_HTTPS: "true"
+    volumes:
+      - feedback_data:/data
     command:
       - python
       - -m
@@ -66,5 +70,6 @@ networks:
     driver: bridge
 
 volumes:
+  feedback_data:
   caddy_data:
   caddy_config:

@@ -2,8 +2,8 @@
 
 const SOURCE_LABELS = {
   fedresurs: "Федресурс / ЕФРСБ",
-  sudrf: "Судебные дела",
   fssp: "ФССП России",
+  sudrf: "Судебные дела",
 };
 const STATUS_LABELS = {
   pending: "Выполняется",
@@ -28,17 +28,34 @@ const KIND_LABELS = {
   enforcement_proceeding: "Исполнительное производство",
   other: "Другое",
 };
+const VERDICT_TONES = {
+  avoid: "red",
+  clarify: "yellow",
+  proceed: "green",
+};
 
 const form = document.querySelector("#seller-form");
 const formPanel = document.querySelector("#check-panel");
+const landingInfo = document.querySelector("#landing-info");
 const report = document.querySelector("#report");
+const reportError = document.querySelector("#report-error");
 const sourcesElement = document.querySelector("#sources");
 const formError = document.querySelector("#form-error");
 const submitButton = document.querySelector("#submit-button");
+const basisButton = document.querySelector("#risk-basis");
+const feedback = document.querySelector("#feedback");
+const feedbackForm = document.querySelector("#feedback-form");
+const feedbackError = document.querySelector("#feedback-error");
+const feedbackSubmit = document.querySelector("#feedback-submit");
+const feedbackThanks = document.querySelector("#feedback-thanks");
 let activeCheckId = null;
 let pollTimer = null;
 let lastPayload = "";
 let requestSerial = 0;
+let currentBasis = null;
+let pendingFeedback = null;
+
+const scrollBehavior = window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth";
 
 function element(tag, className, text) {
   const node = document.createElement(tag);
@@ -208,10 +225,6 @@ function queryFromForm() {
     patronymic: data.get("patronymic"),
     birth_date: data.get("birth_date"),
     regions: selectedRegions(),
-    inn: data.get("inn"),
-    vehicle_id: data.get("vehicle_id"),
-    city: data.get("city"),
-    consent: data.get("consent") === "on",
   };
 }
 
@@ -267,9 +280,14 @@ form.addEventListener("submit", async (event) => {
     url.searchParams.set("report", result.id);
     history.replaceState(null, "", url);
     openReport(result);
-    report.scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (error) {
-    if (error.validation) {
+    if (serial !== requestSerial) return;
+    if (!report.hidden) {
+      reportError.textContent = error.validation
+        ? "Не удалось запустить новую проверку. Вернитесь к форме и проверьте данные."
+        : error.message;
+      reportError.hidden = false;
+    } else if (error.validation) {
       showInvalidFields(error.validation.map(({ loc }) => {
         const name = loc?.[1];
         return name === "regions" ? regionControl : form.elements.namedItem(name);
@@ -283,12 +301,18 @@ form.addEventListener("submit", async (event) => {
 });
 
 function openReport(result) {
+  clearTimeout(pollTimer);
   activeCheckId = result.id;
   lastPayload = "";
+  sourcesElement.replaceChildren();
+  resetFeedback();
+  reportError.hidden = true;
   formPanel.hidden = true;
-  document.querySelector("#intro").hidden = true;
+  landingInfo.hidden = true;
   report.hidden = false;
   render(result);
+  document.querySelector("#report-title").focus({ preventScroll: true });
+  report.scrollIntoView({ behavior: scrollBehavior, block: "start" });
   if (result.status === "running") schedulePoll();
 }
 
@@ -301,7 +325,7 @@ async function loadLinkedReport() {
     if (serial === requestSerial) openReport(result);
   } catch (error) {
     if (serial !== requestSerial) return;
-    showFormError(error.status === 404
+    showFormError([404, 410].includes(error.status)
       ? "Отчёт недоступен или срок его хранения истёк. Запустите новую проверку."
       : error.message);
   }
@@ -310,17 +334,27 @@ async function loadLinkedReport() {
 function schedulePoll() {
   clearTimeout(pollTimer);
   if (!activeCheckId) return;
+  const checkId = activeCheckId;
   pollTimer = setTimeout(async () => {
     const serial = requestSerial;
     try {
-      const result = await api(`/api/checks/${activeCheckId}`);
+      const result = await api(`/api/checks/${encodeURIComponent(checkId)}`);
       if (serial !== requestSerial) return;
+      reportError.hidden = true;
       render(result);
       if (result.status === "running") schedulePoll();
     } catch (error) {
       if (serial !== requestSerial) return;
-      showFormError(error.message);
-      report.prepend(element("div", "notice notice-neutral", error.message));
+      reportError.textContent = [404, 410].includes(error.status)
+        ? "Отчёт недоступен или срок его хранения истёк. Запустите новую проверку."
+        : "Не удалось обновить отчёт. Перезагрузите страницу, чтобы повторить запрос.";
+      reportError.hidden = false;
+      if ([404, 410].includes(error.status)) {
+        feedback.hidden = true;
+        document.querySelector("#risk-card").hidden = true;
+        document.querySelector(".sources-heading").hidden = true;
+        sourcesElement.hidden = true;
+      }
     }
   }, 600);
 }
@@ -331,34 +365,87 @@ function render(result) {
   lastPayload = payload;
   renderRisk(result);
   renderSources(result.sources);
+  feedback.hidden = result.status !== "done";
+  document.querySelector("#risk-card").hidden = false;
+  document.querySelector(".sources-heading").hidden = false;
+  sourcesElement.hidden = false;
 }
 
 function renderRisk(result) {
+  const risk = result.risk;
+  const recommendation = risk.recommendation;
   const card = document.querySelector("#risk-card");
-  card.className = `risk-card ${result.risk.level}`;
-  document.querySelector("#risk-label").textContent = result.risk.label;
-  document.querySelector("#risk-status").textContent = result.status === "running"
-    ? "Проверка ещё выполняется"
-    : result.status === "waiting_manual"
-      ? "Нужно действие в окне Edge"
-      : result.risk.complete ? "Проверка завершена" : "Проверка неполная";
-  const triggers = document.querySelector("#risk-triggers");
-  triggers.replaceChildren(...result.risk.triggers.map((trigger) => element("li", "", trigger)));
+  card.className = `risk-card ${VERDICT_TONES[recommendation] || "neutral"}`;
+  document.querySelector("#risk-label").textContent = risk.label;
+  document.querySelector("#risk-status").textContent = recommendation === "demo"
+    ? "Демонстрационный отчёт"
+    : recommendation === "pending" ? "Проверка продавца" : "Рекомендация SellerCheck";
+  const action = {
+    waiting_captcha: "Введите код с картинки в карточке ФССП, чтобы продолжить проверку.",
+    waiting_manual: "Завершите поиск в окне Edge и считайте результат в карточке Федресурса.",
+  }[result.status];
+  const serverReason = risk.reason || risk.triggers?.[0];
+  const reason = document.querySelector("#risk-reason");
+  reason.textContent = recommendation === "pending" && action
+    ? action : serverReason || "";
+  const completeness = document.querySelector("#risk-completeness");
+  completeness.textContent = [risk.incomplete_reason, recommendation !== "pending" ? action : null]
+    .filter((message) => message && message !== reason.textContent).join(" ");
+  completeness.hidden = !completeness.textContent;
+  const basis = risk.basis;
+  currentBasis = result.sources[basis?.source]?.findings?.[basis?.finding_index] ? basis : null;
+  basisButton.hidden = !currentBasis;
 }
 
+basisButton.addEventListener("click", () => {
+  if (!currentBasis) return;
+  const target = document.getElementById(findingId(currentBasis.source, currentBasis.finding_index));
+  if (!target) return;
+  target.closest(".source-details").open = true;
+  target.open = true;
+  target.querySelector("summary").focus({ preventScroll: true });
+  target.scrollIntoView({ behavior: scrollBehavior, block: "center" });
+});
+
 function renderSources(states) {
-  sourcesElement.replaceChildren();
-  Object.values(states).forEach((state) => sourcesElement.append(renderSource(state)));
+  for (const source of Object.keys(SOURCE_LABELS)) {
+    const previous = document.getElementById(`source-${source}`);
+    const state = states[source];
+    if (!state) {
+      previous?.remove();
+      continue;
+    }
+    const payload = JSON.stringify(state);
+    if (previous?.sourcePayload === payload) continue;
+    const card = renderSource(state);
+    card.sourcePayload = payload;
+    if (!previous) {
+      sourcesElement.append(card);
+      continue;
+    }
+    const openIds = new Set([...previous.querySelectorAll("details[open]")].map((node) => node.id));
+    const focusedId = previous.contains(document.activeElement)
+      ? document.activeElement.closest("summary")?.parentElement.id : null;
+    previous.replaceWith(card);
+    for (const id of openIds) {
+      const node = document.getElementById(id);
+      if (node) node.open = true;
+    }
+    if (focusedId) document.getElementById(focusedId)?.querySelector("summary")?.focus({ preventScroll: true });
+  }
 }
 
 function renderSource(state) {
   const card = element("article", "source-card");
+  card.id = `source-${state.source}`;
   const header = element("div", "source-header");
-  const titleBlock = element("div");
   const isRegionalCourtSearch = state.source === "sudrf" && !state.demo;
-  titleBlock.append(element("h3", "", SOURCE_LABELS[state.source] || state.source));
-  header.append(titleBlock, element("span", `status-pill ${state.status}`, STATUS_LABELS[state.status] || state.status));
-  card.append(header, element("p", "source-message", state.message));
+  const labels = element("div", "source-labels");
+  labels.append(element("span", `status-pill ${state.status}`, STATUS_LABELS[state.status] || state.status));
+  if (state.demo) labels.append(element("span", "status-pill", "Демонстрационные данные"));
+  header.append(element("h3", "", SOURCE_LABELS[state.source]), labels);
+  card.append(header);
+  if (state.message) card.append(element("p", "source-message", state.message));
 
   if (state.status === "captcha_required" && state.captcha_image) {
     card.append(renderCaptcha(state));
@@ -368,22 +455,27 @@ function renderSource(state) {
   if (state.status === "manual_required" && state.action_token) {
     card.append(renderManualBrowser(state));
   }
-  if (state.findings.length) {
-    card.append(renderFindings(state.findings));
-  } else if (state.status === "not_found") {
-    card.append(element("p", "notice notice-neutral", "Источник сообщил об отсутствии находок."));
+  const details = element("details", "source-details");
+  details.id = `source-details-${state.source}`;
+  const findings = state.findings || [];
+  details.append(element("summary", "", findings.length
+    ? `Найденные записи (${findings.length})` : "Условия поиска и источник"));
+  if (state.coverage) details.append(element("p", "coverage", state.coverage));
+  if (state.partial_coverage) {
+    details.append(element("p", "coverage", "Охват поиска ограничен."));
   }
-
+  if (findings.length) details.append(renderFindings(state.source, findings));
   const footer = element("div", "source-footer");
-  footer.append(element("span", "", state.finished_at ? `Получено: ${new Date(state.finished_at).toLocaleTimeString("ru-RU")}` : "Ожидаем ответ"));
+  if (state.finished_at) footer.append(element("span", "", `Получено в ${new Date(state.finished_at).toLocaleTimeString("ru-RU")}`));
   const linkLabel = isRegionalCourtSearch ? "Официальный портал Москвы ↗" : "Проверить на официальном сайте ↗";
   const link = safeLink(state.manual_url, linkLabel);
   if (link) footer.append(link);
   if (isRegionalCourtSearch) {
-    const aggregatorLink = safeLink("https://reputation.su/search", "Открыть сторонний агрегатор ↗");
+    const aggregatorLink = safeLink("https://reputation.su/search", "Репутация, сторонний источник ↗");
     if (aggregatorLink) footer.append(aggregatorLink);
   }
-  card.append(footer);
+  if (footer.childElementCount) details.append(footer);
+  card.append(details);
   return card;
 }
 
@@ -393,7 +485,10 @@ function createCaptchaRetry() {
   button.dataset.action = "retry-fssp-captcha";
   button.addEventListener("click", () => {
     if (submitButton.disabled) return;
-    formPanel.hidden = false;
+    if (!form.checkValidity() || !selectedRegions().length) {
+      showNewCheck();
+      return;
+    }
     form.requestSubmit();
   });
   return button;
@@ -423,6 +518,7 @@ function renderCaptcha(state) {
   captchaForm.append(input, button, retryButton);
   captchaForm.addEventListener("submit", async (event) => {
     event.preventDefault();
+    const serial = requestSerial;
     button.disabled = true;
     retryButton.disabled = true;
     errorBox.hidden = true;
@@ -431,9 +527,12 @@ function renderCaptcha(state) {
         method: "POST",
         body: JSON.stringify({ token: state.captcha_token, answer: input.value }),
       });
+      if (serial !== requestSerial) return;
+      reportError.hidden = true;
       render(result);
-      schedulePoll();
+      if (result.status === "running") schedulePoll();
     } catch (error) {
+      if (serial !== requestSerial) return;
       errorBox.textContent = error.status === 404
         ? "Срок хранения отчёта истёк. Запустите проверку заново, чтобы получить новую капчу."
         : error.message;
@@ -462,6 +561,7 @@ function renderManualBrowser(state) {
   errorBox.hidden = true;
   errorBox.setAttribute("role", "alert");
   button.addEventListener("click", async () => {
+    const serial = requestSerial;
     button.disabled = true;
     errorBox.hidden = true;
     try {
@@ -469,9 +569,12 @@ function renderManualBrowser(state) {
         method: "POST",
         body: JSON.stringify({ token: state.action_token }),
       });
+      if (serial !== requestSerial) return;
+      reportError.hidden = true;
       render(result);
-      schedulePoll();
+      if (result.status === "running") schedulePoll();
     } catch (error) {
+      if (serial !== requestSerial) return;
       errorBox.textContent = error.message;
       errorBox.hidden = false;
     } finally {
@@ -483,44 +586,165 @@ function renderManualBrowser(state) {
 }
 
 
-function renderFindings(findings) {
-  const wrap = element("div", "table-wrap");
-  const table = document.createElement("table");
-  const head = document.createElement("thead");
-  const headRow = document.createElement("tr");
-  ["Сведения", "Дата", "Сумма / статус", "Орган и номер", "Совпадение", "Источник"].forEach((label) => headRow.append(element("th", "", label)));
-  head.append(headRow);
-  const body = document.createElement("tbody");
-  findings.forEach((finding) => {
-    const row = document.createElement("tr");
-    const title = element("td", "finding-title");
-    title.append(element("div", "", finding.title), element("small", "muted", KIND_LABELS[finding.kind] || finding.kind));
-    row.append(title);
-    row.append(element("td", "", finding.date ? new Date(`${finding.date}T00:00:00`).toLocaleDateString("ru-RU") : "—"));
-    const amountStatus = element("td");
-    if (finding.amount !== null) amountStatus.append(element("div", "", `${finding.amount.toLocaleString("ru-RU")} ₽`));
-    amountStatus.append(element("div", "", finding.status || "—"));
-    row.append(amountStatus);
-    const authority = element("td");
-    authority.append(element("div", "", finding.court_or_authority || "—"), element("small", "muted", finding.case_number || ""));
-    row.append(authority);
-    row.append(element("td", "", ""));
-    row.lastElementChild.append(element("span", "confidence", CONFIDENCE_LABELS[finding.match_confidence] || finding.match_confidence));
-    const sourceCell = element("td");
-    const link = safeLink(finding.url, "Открыть ↗");
-    if (link) sourceCell.append(link);
-    row.append(sourceCell);
-    body.append(row);
-  });
-  table.append(head, body);
-  wrap.append(table);
-  return wrap;
+function findingId(source, index) {
+  return `finding-${source}-${index}`;
 }
 
-document.querySelector("#new-check").addEventListener("click", () => {
+function findingStatus(source, finding) {
+  if (source === "fedresurs") {
+    if (finding.bankruptcy_status === "active") {
+      return finding.bankruptcy_status_verified ? "Действующая процедура подтверждена" : "Источник указал действующую процедуру";
+    }
+    if (finding.bankruptcy_status === "closed") {
+      return finding.bankruptcy_status_verified
+        ? "Процедура завершена или прекращена"
+        : "Источник указал завершение или прекращение процедуры";
+    }
+    return "Статус процедуры не установлен";
+  }
+  if (source === "fssp") {
+    if (finding.enforcement_ended === true) {
+      const debt = { true: "Долг погашен", false: "Задолженность сохраняется" }[finding.debt_paid]
+        || "Погашение долга не подтверждено";
+      return `Производство окончено. ${debt}.`;
+    }
+    if (finding.enforcement_ended === false) return "Производство продолжается";
+    return "Статус производства не установлен";
+  }
+  return finding.status;
+}
+
+function courtFindingRows(finding, date) {
+  return [
+    ["Суд", finding.court_or_authority],
+    ["Предмет требования", finding.court_subject],
+    ["Состояние дела", finding.status],
+    ["Стадия", finding.stage !== finding.status ? finding.stage : null],
+    [finding.court_hearing ? "Заседание по данным суда" : finding.court_date_label || "Дата",
+      finding.court_hearing || date],
+    ["Решение первой инстанции", finding.court_first_decision],
+    ["Решение апелляции", finding.court_appeal_decision],
+    ["Результат рассмотрения", finding.court_outcome !== finding.status ? finding.court_outcome : null],
+    ["Роль участника", finding.court_role || "Роль в деле не установлена"],
+    ["Почему найдено дело", finding.match_basis || CONFIDENCE_LABELS[finding.match_confidence]],
+    ["Источник", finding.origin],
+  ];
+}
+
+function renderCourtContext(finding) {
+  const context = element("div", "court-context");
+  if (/^судебный приказ\s*\.?$/iu.test(finding.status?.trim() || "")) {
+    context.append(element("p", "", "Судебный приказ — постановление о взыскании денег или истребовании движимого имущества."));
+    if (!finding.court_subject) {
+      context.append(element("p", "", "В этой записи предмет требования не указан."));
+    }
+    context.append(element("p", "", "На сайте суда по номеру дела сверьте участника и проверьте, о чём был приказ и не отменён ли он."));
+  } else {
+    if (!finding.court_subject) {
+      context.append(element("p", "", "В этой записи предмет требования не указан."));
+    }
+    context.append(element("p", "", "Сверьте участника и предмет требования по номеру дела на сайте суда."));
+  }
+  return context;
+}
+
+function renderFindings(source, findings) {
+  const records = element("div", "records");
+  findings.forEach((finding, index) => {
+    const record = element("details", "record");
+    record.id = findingId(source, index);
+    const isCourt = source === "sudrf";
+    const number = finding.case_number;
+    const heading = number ? (/^№\s*/.test(number) ? number : `№ ${number}`) : finding.title;
+    const summary = element("summary", "", heading);
+    if (isCourt && finding.category) summary.append(element("span", "record-category", finding.category));
+    record.append(summary);
+    const body = element("dl", "record-fields");
+    const date = finding.date ? new Date(`${finding.date}T00:00:00`).toLocaleDateString("ru-RU") : null;
+    const rows = isCourt ? courtFindingRows(finding, date) : [
+      ["Сведения", finding.case_number ? finding.title : null],
+      ["Вид записи", KIND_LABELS[finding.kind]],
+      ["Дата", date],
+      ["Сумма по данным источника", finding.amount_text
+        || (typeof finding.amount === "number" ? `${finding.amount.toLocaleString("ru-RU")} ₽` : null)],
+      ["Статус", findingStatus(source, finding)],
+      ["Сведения о статусе", finding.status],
+      ["Орган", finding.court_or_authority],
+      ["Совпадение", finding.match_basis || CONFIDENCE_LABELS[finding.match_confidence]],
+      ["Источник", finding.origin],
+    ];
+    for (const [label, value] of rows) {
+      if (value) body.append(element("dt", "", label), element("dd", "", value));
+    }
+    record.append(body);
+    if (isCourt && finding.origin) record.append(renderCourtContext(finding));
+    const link = safeLink(finding.url, isCourt ? "Открыть карточку дела ↗" : "Открыть запись в источнике ↗");
+    if (link) record.append(link);
+    records.append(record);
+  });
+  return records;
+}
+
+function submissionId() {
+  if (crypto.randomUUID) return crypto.randomUUID();
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  const hex = [...bytes].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+}
+
+function resetFeedback() {
+  pendingFeedback = null;
+  feedbackForm.reset();
+  feedbackForm.hidden = false;
+  feedbackError.hidden = true;
+  feedbackSubmit.disabled = false;
+  feedbackThanks.hidden = true;
+}
+
+feedbackForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (feedbackSubmit.disabled || feedbackForm.hidden || feedback.hidden) return;
+  const checkId = activeCheckId;
+  const serial = requestSerial;
+  const payload = Object.fromEntries(new FormData(feedbackForm));
+  const serialized = JSON.stringify(payload);
+  if (pendingFeedback?.serialized !== serialized) {
+    pendingFeedback = { serialized, id: submissionId() };
+  }
+  feedbackSubmit.disabled = true;
+  feedbackError.hidden = true;
+  const isCurrent = () => checkId === activeCheckId && serial === requestSerial;
+  try {
+    const saved = await api("/api/feedback", {
+      method: "POST",
+      body: JSON.stringify({ ...payload, submission_id: pendingFeedback.id }),
+    });
+    if (!isCurrent()) return;
+    if (saved?.saved !== true) throw new Error();
+    feedbackForm.hidden = true;
+    feedbackThanks.hidden = false;
+    feedbackThanks.focus();
+  } catch (error) {
+    if (!isCurrent()) return;
+    feedbackError.textContent = error.status === 429
+      ? "Слишком много попыток. Подождите немного и попробуйте снова."
+      : "Не удалось сохранить отзыв. Ваши ответы на месте, попробуйте отправить их снова.";
+    feedbackError.hidden = false;
+  } finally {
+    if (isCurrent()) feedbackSubmit.disabled = false;
+  }
+});
+
+function showNewCheck() {
   ++requestSerial;
   clearTimeout(pollTimer);
   activeCheckId = null;
+  currentBasis = null;
+  sourcesElement.replaceChildren();
+  resetFeedback();
+  submitButton.disabled = false;
   const url = new URL(window.location.href);
   url.searchParams.delete("report");
   history.replaceState(null, "", url);
@@ -534,9 +758,12 @@ document.querySelector("#new-check").addEventListener("click", () => {
   formError.hidden = true;
   report.hidden = true;
   formPanel.hidden = false;
-  document.querySelector("#intro").hidden = false;
-  window.scrollTo({ top: 0, behavior: "smooth" });
-});
+  landingInfo.hidden = false;
+  document.querySelector("#form-title").focus({ preventScroll: true });
+  window.scrollTo({ top: 0, behavior: scrollBehavior });
+}
+
+document.querySelector("#new-check").addEventListener("click", showNewCheck);
 
 loadRegions();
 loadLinkedReport();

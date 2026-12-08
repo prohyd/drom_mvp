@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 from urllib.parse import parse_qs, urlsplit
 
 from app.models import (
+    BankruptcyStatus,
     Finding,
     FindingKind,
     MatchConfidence,
@@ -98,16 +99,21 @@ def _date(value: str | None) -> date | None:
 
 
 def parse_fedresurs_payload(payload: Any, query: SellerQuery) -> tuple[int, list[Finding]]:
+    total, findings, _ = parse_fedresurs_search(payload, query)
+    return total, findings
+
+
+def parse_fedresurs_search(payload: Any, query: SellerQuery) -> tuple[int, list[Finding], bool]:
     if not isinstance(payload, dict) or isinstance(payload.get("total"), bool) or not isinstance(payload.get("total"), int):
         raise FedresursParseError("В ответе ЕФРСБ отсутствует корректное число записей")
     total = payload["total"]
     page_data = payload.get("pageData")
-    if total < 0 or not isinstance(page_data, list):
+    if total < 0 or not isinstance(page_data, list) or len(page_data) > total:
         raise FedresursParseError("ЕФРСБ вернула неожиданную структуру списка")
     if total == 0:
         if page_data:
             raise FedresursParseError("ЕФРСБ вернула противоречивый пустой результат")
-        return 0, []
+        return 0, [], False
     if not page_data:
         raise FedresursParseError("ЕФРСБ сообщила о записях, но не вернула текущую страницу")
 
@@ -115,7 +121,9 @@ def parse_fedresurs_payload(payload: Any, query: SellerQuery) -> tuple[int, list
     if query.patronymic:
         expected_names.append(query.patronymic)
     expected_names = [_normalized(value) for value in expected_names]
+    name_prefix = " ".join(expected_names)
     findings: list[Finding] = []
+    unrelated = 0
 
     for item in page_data:
         if not isinstance(item, dict):
@@ -130,17 +138,28 @@ def parse_fedresurs_payload(payload: Any, query: SellerQuery) -> tuple[int, list
         normalized_fio = _normalized(fio)
         record_inn = _string(record, "inn", "INN")
         birth_date = _date(_string(record, "birthDate", "birthdate", "birth_date"))
-        names_match = bool(normalized_fio) and all(name in normalized_fio for name in expected_names)
+        names_match = normalized_fio == name_prefix or (
+            not query.patronymic and normalized_fio.startswith(f"{name_prefix} ")
+        )
 
         if query.inn and record_inn:
             if record_inn != query.inn:
-                continue
-            confidence = MatchConfidence.HIGH
-            match_basis = "Совпал ИНН; сведения всё равно нужно проверить на официальном сайте"
-        else:
-            if not names_match:
+                unrelated += 1
                 continue
             if birth_date and birth_date != query.birth_date:
+                confidence = MatchConfidence.LOW
+                match_basis = "Совпал ИНН, но дата рождения в ЕФРСБ отличается"
+            elif normalized_fio and not names_match:
+                confidence = MatchConfidence.LOW
+                match_basis = "Совпал ИНН, но имя в ЕФРСБ отличается"
+            else:
+                confidence = MatchConfidence.HIGH
+                match_basis = "Совпал ИНН"
+        else:
+            if birth_date and birth_date != query.birth_date:
+                unrelated += 1
+                continue
+            if not names_match:
                 continue
             confidence = MatchConfidence.MEDIUM if birth_date else MatchConfidence.LOW
             match_basis = (
@@ -174,12 +193,30 @@ def parse_fedresurs_payload(payload: Any, query: SellerQuery) -> tuple[int, list
                 url=card_url,
                 match_confidence=confidence,
                 raw_excerpt=match_basis,
+                match_basis=match_basis,
+                bankruptcy_status=_site_bankruptcy_status(case_status),
+                origin="ЕФРСБ / Федресурс",
             )
         )
 
+    if not findings and unrelated == len(page_data) == total:
+        return 0, [], False
     if not findings:
         raise FedresursParseError("Не удалось безопасно сопоставить записи ЕФРСБ с входными данными")
-    return total, findings
+    unparsed = len(page_data) != len(findings) + unrelated
+    return total, findings, unparsed
+
+
+def _site_bankruptcy_status(status: str | None) -> BankruptcyStatus:
+    value = _normalized(status or "")
+    if value in {"active", "в производстве", "процедура действует", "процедура введена"}:
+        return BankruptcyStatus.ACTIVE
+    if value in {
+        "closed", "completed", "terminated", "завершено", "прекращено",
+        "производство по делу завершено", "производство по делу прекращено",
+    }:
+        return BankruptcyStatus.CLOSED
+    return BankruptcyStatus.UNKNOWN
 
 
 class FedresursBrowserAdapter(SourceAdapter):
@@ -187,6 +224,7 @@ class FedresursBrowserAdapter(SourceAdapter):
     manual_url = MANUAL_URL
     coverage = "Официальный поиск ЕФРСБ в отдельном окне Edge; ручной запуск; текущая страница результата"
     demo = False
+    partial_coverage = True
 
     def __init__(
         self,
@@ -223,6 +261,7 @@ class FedresursBrowserAdapter(SourceAdapter):
             manual_url=self.manual_url,
             coverage=self.coverage,
             demo=False,
+            partial_coverage=self.partial_coverage,
             **kwargs,
         )
 
@@ -398,7 +437,7 @@ class FedresursBrowserAdapter(SourceAdapter):
             await asyncio.gather(*list(session.capture_tasks))
         if session.payload is not None:
             try:
-                total, findings = parse_fedresurs_payload(session.payload, session.query)
+                total, findings, incomplete = parse_fedresurs_search(session.payload, session.query)
             except FedresursParseError:
                 await self._close_session(token)
                 return self._state(SourceStatus.ERROR, "Не удалось безопасно разобрать ответ ЕФРСБ; проверьте результат на официальном сайте")
@@ -409,6 +448,7 @@ class FedresursBrowserAdapter(SourceAdapter):
                 SourceStatus.OK,
                 f"ЕФРСБ сообщила о записях: {total}; безопасно сопоставлено на текущей странице: {len(findings)}",
                 findings=findings,
+                incomplete=incomplete,
             )
         if session.response_error:
             message = session.response_error

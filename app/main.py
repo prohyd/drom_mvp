@@ -12,8 +12,10 @@ from fastapi import FastAPI, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
+from app.api.feedback import router as feedback_router
 from app.api.routes import router
 from app.core.checks import CheckService
+from app.core.feedback import FeedbackStore
 from app.core.session_store import SessionStore
 from app.models import SourceName
 from app.sources.captcha import CAPTCHA_PROVIDERS, ImageCaptchaSolver
@@ -30,6 +32,8 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 class RateLimitMiddleware:
     """Small per-process limiter; use a shared limiter for multi-worker deployment."""
 
+    POST_LIMITS = {"/api/checks": 10, "/api/feedback": 10}
+
     def __init__(self, app: FastAPI) -> None:
         self.app = app
         self.requests: dict[str, deque[float]] = defaultdict(deque)
@@ -40,20 +44,22 @@ class RateLimitMiddleware:
             return
         client = scope.get("client")
         ip = client[0] if client else "unknown"
-        is_check_creation = scope.get("method") == "POST" and scope.get("path") == "/api/checks"
-        bucket_key = f"{ip}:checks" if is_check_creation else f"{ip}:general"
+        route = scope.get("path") if scope.get("method") == "POST" else None
+        bucket_key = f"{ip}:{route}" if route in self.POST_LIMITS else f"{ip}:general"
         now = monotonic()
         bucket = self.requests[bucket_key]
         while bucket and bucket[0] <= now - 60:
             bucket.popleft()
-        limit = 10 if is_check_creation else 120
+        limit = self.POST_LIMITS.get(route, 120)
         if len(bucket) >= limit:
             response = JSONResponse(status_code=429, content={"detail": "Слишком много запросов. Повторите через минуту."})
             await response(scope, receive, send)  # type: ignore[arg-type]
             return
         bucket.append(now)
         if len(self.requests) > 1000:
-            self.requests = defaultdict(deque, {key: value for key, value in self.requests.items() if value})
+            self.requests = defaultdict(
+                deque, {key: value for key, value in self.requests.items() if value and value[-1] > now - 60}
+            )
         await self.app(scope, receive, send)  # type: ignore[arg-type]
 
 
@@ -154,9 +160,16 @@ def create_app(demo_delay: float | None = None) -> FastAPI:
             await app.state.check_service.shutdown()
 
     app = FastAPI(title="SellerCheck", version="0.1.0", docs_url=None, redoc_url=None, openapi_url=None, lifespan=lifespan)
+    app.state.feedback_store = FeedbackStore(Path(os.getenv("SELLERCHECK_FEEDBACK_DB_PATH") or "local/feedback.sqlite3"))
+    app.state.feedback_admin_credentials = (
+        os.getenv("SELLERCHECK_FEEDBACK_ADMIN_USERNAME", ""),
+        os.getenv("SELLERCHECK_FEEDBACK_ADMIN_PASSWORD", ""),
+    )
+    app.state.feedback_admin_require_https = os.getenv("SELLERCHECK_FEEDBACK_ADMIN_REQUIRE_HTTPS") == "true"
     app.add_middleware(RateLimitMiddleware)
     app.add_middleware(SecurityHeadersMiddleware)
     app.include_router(router)
+    app.include_router(feedback_router)
     app.mount("/static", StaticFiles(directory=STATIC_DIR), name="static")
 
     @app.get("/", include_in_schema=False)

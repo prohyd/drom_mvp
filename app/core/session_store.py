@@ -4,7 +4,8 @@ import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from app.models import CheckResult, CheckStatus, RiskSummary, SourceName, SourceState
+from app.core.risk import evaluate_risk, overall_status
+from app.models import CheckResult, SourceState
 
 
 @dataclass
@@ -30,22 +31,16 @@ class SessionStore:
             session = self._sessions.get(check_id)
             return session.result.model_copy(deep=True) if session else None
 
-    async def update_source(
-        self,
-        check_id: str,
-        source: SourceName,
-        state: SourceState,
-        risk: RiskSummary,
-        status: CheckStatus,
-    ) -> bool:
+    async def update_source(self, check_id: str, state: SourceState) -> bool:
         async with self._lock:
             self._purge_expired_locked()
             session = self._sessions.get(check_id)
             if session is None:
                 return False
-            session.result.sources[source] = state
-            session.result.risk = risk
-            session.result.status = status
+            session.result.sources[state.source] = state
+            states = session.result.sources.values()
+            session.result.risk = evaluate_risk(states)
+            session.result.status = overall_status(states)
             return True
 
     async def delete(self, check_id: str) -> bool:
